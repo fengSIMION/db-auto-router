@@ -19,7 +19,7 @@ from .util import extract_db_and_table_from_sql
 
 def execute_read_only_query(sql: str, ds: Dict[str, str], default_db: str,
                             max_rows: Optional[int] = None, timeout: Optional[int] = None,
-                            progress_cb=None) -> Any:
+                            progress_cb=None, summarize: bool = True) -> Any:
     """执行只读查询（无需确认），支持跨库语法 + 大数据量保护 + 重试机制 + 自动摘要 + 执行耗时
 
     参数：
@@ -27,6 +27,7 @@ def execute_read_only_query(sql: str, ds: Dict[str, str], default_db: str,
         上限受 QUERY_MAX_ROWS_CAP 硬顶约束，超顶会被夹回去并在返回值 warning 里说明
     - timeout: 覆盖默认读超时（READ_TIMEOUT 秒），超时临时创建专用连接执行。
         上限受 QUERY_TIMEOUT_MAX 硬顶约束，同上
+    - summarize: 默认 True；False 时返回完整已获取结果，供 GUI 数据预览使用。
     """
     # 硬顶：max_rows/timeout 都是调用方（模型）自己决定传什么的参数，
     # 不设顶就能传个 10000000 把整份结果集撑爆上下文。夹到顶时必须告知，
@@ -212,7 +213,7 @@ def execute_read_only_query(sql: str, ds: Dict[str, str], default_db: str,
     # 必须在自动 LIMIT 提示生成之后合成，否则该提示只写进局部变量、不会进入返回值。
     warning = "\n".join(w for w in (clamp_warning, limit_warning) if w)
 
-    if len(result_data) > SUMMARY_THRESHOLD:
+    if summarize and len(result_data) > SUMMARY_THRESHOLD:
         display_rows = result_data[:SUMMARY_DISPLAY_ROWS]
         summary_info = {
             "summary": True,
