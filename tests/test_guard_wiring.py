@@ -133,6 +133,19 @@ def test_summary_shape_carries_field(monkeypatch):
     assert r["read_only_enforced"] is True
 
 
+def test_query_can_disable_summary_for_gui_preview(monkeypatch):
+    c = RowConn(rows=60)
+    _fake_pool(monkeypatch, c)
+
+    result = readengine.execute_read_only_query(
+        "SELECT * FROM t", MY_DS, "x", max_rows=100, summarize=False
+    )
+
+    assert result.get("summary") is not True
+    assert result["total_rows"] == 60
+    assert len(result["data"]) == 60
+
+
 def test_txn_read_marks_exempt(monkeypatch):
     """事务内读路径：豁免第三层 + 如实标注；且绝不碰连接的只读开关。"""
     async def fake_resolve(db_code):

@@ -96,9 +96,11 @@ v4.2 变更：
 __author__ = "fengkeju"
 import argparse
 import os
+import subprocess
 import sys
 import sqlite3
 import threading
+from decimal import Decimal
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent   # 项目根（tools/ 的上一级）
@@ -125,6 +127,327 @@ VALID_TYPES = ("mysql", "dm", "postgres", "gaussdb", "oracle")
 PIP_PKGS = {"mysql": "mysql-connector-python", "dm": "dmPython",
             "postgres": "psycopg2-binary", "gaussdb": "psycopg2-binary",
             "oracle": "oracledb"}
+
+
+class MissingDriverError(RuntimeError):
+    """测试连接时数据库驱动未安装；调用方应提供安装交互。"""
+
+    def __init__(self, db_type: str, package: str):
+        self.db_type = db_type
+        self.package = package
+        super().__init__(f"缺少驱动：{package}")
+
+
+def _pip_python_executable() -> str:
+    """返回适合执行 pip 的 Python；pythonw 优先使用同目录 python.exe。"""
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe":
+        candidate = exe.with_name("python.exe")
+        if candidate.exists():
+            return str(candidate)
+    return str(exe)
+
+
+def _text_tail(value, max_chars: int = 4000) -> str:
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    return (value or "").strip()[-max_chars:]
+
+
+def install_driver(package: str) -> dict:
+    """安装固定映射中的数据库驱动，返回 ok/returncode/output/message。"""
+    if package not in set(PIP_PKGS.values()):
+        raise ValueError(f"不允许安装未知包: {package!r}")
+
+    python_exe = _pip_python_executable()
+    cmd = [
+        python_exe,
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "--no-input",
+        package,
+    ]
+    try:
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired as e:
+        output = _text_tail(f"{_text_tail(e.stdout)}\n{_text_tail(e.stderr)}")
+        return {
+            "ok": False,
+            "returncode": None,
+            "output": output,
+            "message": "驱动安装超时（300 秒）",
+        }
+    except OSError as e:
+        return {
+            "ok": False,
+            "returncode": None,
+            "output": "",
+            "message": f"无法启动 pip：{type(e).__name__}: {e}；Python: {python_exe}",
+        }
+
+    output = _text_tail((completed.stdout or "") + (completed.stderr or ""))
+    ok = completed.returncode == 0
+    return {
+        "ok": ok,
+        "returncode": completed.returncode,
+        "output": output,
+        "message": "驱动安装成功" if ok else f"驱动安装失败（退出码 {completed.returncode}）",
+    }
+
+
+def row_to_datasource(row, password: str) -> dict:
+    """把主窗口的 9 字段数据源行转换为连接引擎使用的配置字典。"""
+    _dir, _name, code, db_type, url, user, schema, is_default, write_confirm = row
+    return {
+        "db_code": code,
+        "db_type": db_type,
+        "conn_url": url,
+        "db_user": user,
+        "db_password": password,
+        "db_schema": schema or "",
+        "is_default": is_default,
+        "write_confirm": write_confirm,
+    }
+
+
+def quote_browser_identifier(name: str, dialect: str) -> str:
+    """按方言引用标识符；表名来自数据库元数据或用户选择。"""
+    if (dialect or "").lower().strip() == "mysql":
+        return "`" + name.replace("`", "``") + "`"
+    return '"' + name.replace('"', '""') + '"'
+
+
+def table_preview_sql(table_name: str, dialect: str) -> str:
+    quoted = quote_browser_identifier(table_name, dialect)
+    if (dialect or "").lower().strip() in ("oracle", "dm"):
+        return f"SELECT * FROM (SELECT * FROM {quoted}) WHERE ROWNUM <= 100"
+    return f"SELECT * FROM {quoted} LIMIT 100"
+
+
+def execute_browser_read_only(sql: str, ds: dict, db_code: str, max_rows=None,
+                              summarize: bool = True):
+    """浏览窗口专用只读入口：与 MCP query 工具共用两层守卫和查询引擎。"""
+    from db_auto_router.sqlguard import validate_read_only_sql
+    from db_auto_router.astguard import validate_read_statement_ast
+    from db_auto_router.readengine import execute_read_only_query
+
+    validate_read_only_sql(sql)
+    validate_read_statement_ast(sql, ds.get("db_type", ""))
+    return execute_read_only_query(
+        sql, ds, db_code, max_rows=max_rows, summarize=summarize
+    )
+
+
+def browser_result_rows(result: dict):
+    """把查询引擎的正常/摘要结果统一成 (rows, columns)。"""
+    if not isinstance(result, dict):
+        raise RuntimeError(f"查询结果格式异常: {type(result).__name__}")
+    if result.get("error"):
+        raise RuntimeError(str(result["error"]))
+    if result.get("summary"):
+        return result.get("display_rows", []), result.get("columns", [])
+    data = result.get("data", [])
+    columns = result.get("columns") or (list(data[0].keys()) if data else [])
+    return data, columns
+
+
+def flatten_table_columns(schema: dict):
+    return [
+        (
+            col.get("field", ""),
+            col.get("comment", ""),
+            col.get("type", ""),
+        )
+        for col in schema.get("columns", [])
+    ]
+
+
+def flatten_table_indexes(schema: dict):
+    rows = []
+    for index in schema.get("indexes", []):
+        rows.append((
+            index.get("index_name", ""),
+            index.get("column_name", ""),
+            "是" if index.get("is_unique") else "否",
+            "是" if index.get("is_primary") else "否",
+            index.get("seq_in_index", ""),
+            index.get("index_type", ""),
+            index.get("comment", ""),
+        ))
+    return rows
+
+
+def browser_window_size(master):
+    """返回主窗口当前尺寸的 90%，尚未布局时使用请求尺寸。"""
+    width = master.winfo_width() or master.winfo_reqwidth()
+    height = master.winfo_height() or master.winfo_reqheight()
+    return max(1, int(width * 0.9)), max(1, int(height * 0.9))
+
+
+_RESULT_STYLE = "Result.Treeview"
+
+
+def _install_result_grid_style(style, master):
+    """给预览/查询/表结构/索引共用的结果样式装行分隔线 + 列线。
+
+    复用 _install_grid_style 的格栅元素（Grid.hline/Grid.vline），layout 单独
+    派生到 _RESULT_STYLE 上——行高/字体/斑马纹仍由 _populate_result_tree 配置。
+    老 Tk 装不上格栅时安静退回无线条，窗口照常起。返回图片元组，调用方必须持有
+    （PhotoImage 被 GC 掉元素就成空引用，线会时有时无）。
+    """
+    images = _install_grid_style(style, master)
+    if not images:
+        return ()
+    try:
+        style.layout(_RESULT_STYLE + ".Item", [
+            ("Treeitem.padding", {"sticky": "nswe", "children": [
+                ("Grid.hline", {"sticky": "sew"}),
+                ("Grid.vline", {"sticky": "nse"}),
+                ("Treeitem.indicator", {"sticky": "e"}),
+                ("Treeitem.text", {"sticky": "nswe"}),
+            ]}),
+        ])
+        style.layout(_RESULT_STYLE, [
+            (_RESULT_STYLE + ".heading", {"sticky": "nswe"}),
+            (_RESULT_STYLE + ".tree", {"sticky": "nswe"}),
+        ])
+        style.layout(_RESULT_STYLE + ".heading", [
+            ("Treeheading.cell", {"sticky": "nswe"}),
+            ("Grid.vline", {"sticky": "nse"}),
+            ("Treeheading.border", {"sticky": "nswe", "children": [
+                ("Treeheading.padding", {"sticky": "nswe"}),
+                ("Treeheading.image", {"sticky": "e"}),
+                ("Treeheading.text", {"sticky": "nswe"}),
+            ]}),
+        ])
+    except tk.TclError:
+        return ()
+    return images
+
+
+def _result_row_dict(row, columns):
+    """结果渲染的行输入统一成 dict：flatten_table_* 给的是按列序的 tuple。"""
+    if isinstance(row, dict):
+        return row
+    return dict(zip(columns, row))
+
+
+def _populate_result_tree(tree, columns, rows, headings=None,
+                          show_row_number=True) -> None:
+    """渲染预览/查询/表结构/索引结果：行号、斑马纹、行分隔线、自动列宽、
+    数字右对齐、NULL 展示。rows 可为 dict 或按列序的 tuple。
+    show_row_number=False 时不加序号列（数据预览用）。"""
+    headings = headings or {}
+    row_column = "__row__"
+    columns = tuple(columns)
+    all_columns = (row_column,) + columns if show_row_number else columns
+    rows = [_result_row_dict(row, columns) for row in rows]
+
+    for item in tree.get_children():
+        tree.delete(item)
+    tree["columns"] = all_columns
+    style = ttk.Style(tree)
+    style.configure(
+        _RESULT_STYLE,
+        rowheight=30,
+        font=("Microsoft YaHei UI", 10),
+        background="#FFFFFF",
+        fieldbackground="#FFFFFF",
+        foreground="#1F2937",
+    )
+    tree.configure(style=_RESULT_STYLE)
+    tree.tag_configure("odd", background="#FFFFFF", foreground="#1F2937")
+    tree.tag_configure("even", background="#E6EDF7", foreground="#1F2937")
+    tree.tag_configure("null", foreground="#64748B")
+
+    measure_font = tkfont.Font(font=style.lookup(_RESULT_STYLE, "font"))
+    widths = {row_column: 48} if show_row_number else {}
+    numeric = {col: False for col in columns}
+
+    for col in columns:
+        widths[col] = max(
+            80, min(360, measure_font.measure(str(headings.get(col, col))) + 24)
+        )
+
+    for row in rows:
+        for col in columns:
+            value = row.get(col)
+            display = "NULL" if value is None else str(value)
+            widths[col] = max(
+                widths[col], min(360, measure_font.measure(display) + 24)
+            )
+            if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+                numeric[col] = True
+
+    if show_row_number:
+        tree.heading(row_column, text="序号")
+        tree.column(
+            row_column, width=widths[row_column], anchor="center", stretch=False
+        )
+    for col in columns:
+        tree.heading(col, text=headings.get(col, col))
+        tree.column(
+            col,
+            width=widths[col],
+            minwidth=widths[col],
+            anchor="e" if numeric[col] else "w",
+            stretch=True,
+        )
+
+    for index, row in enumerate(rows, start=1):
+        values = [index] if show_row_number else []
+        has_null = False
+        for col in columns:
+            value = row.get(col)
+            if value is None:
+                values.append("NULL")
+                has_null = True
+            else:
+                values.append(value)
+        tags = ["even" if index % 2 == 0 else "odd"]
+        if has_null:
+            tags.append("null")
+        tree.insert("", "end", values=values, tags=tuple(tags))
+
+
+def _make_scrollable_tree(parent, columns=()):
+    """创建带横纵滚动条的 Treeview，返回 tree 本身。"""
+    frame = ttk.Frame(parent)
+    frame.pack(fill="both", expand=True)
+    tree = ttk.Treeview(frame, columns=columns, show="headings", selectmode="browse")
+    vsb = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+    hsb = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+    tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+    tree.grid(row=0, column=0, sticky="nsew")
+    vsb.grid(row=0, column=1, sticky="ns")
+    hsb.grid(row=1, column=0, sticky="ew")
+    frame.rowconfigure(0, weight=1)
+    frame.columnconfigure(0, weight=1)
+    return tree
+
+
+class _BrowserRequestGate:
+    """按操作 key 维护请求序号，丢弃过期后台结果。"""
+
+    def __init__(self):
+        self._sequence = {}
+
+    def next(self, key: str) -> int:
+        value = self._sequence.get(key, 0) + 1
+        self._sequence[key] = value
+        return value
+
+    def is_current(self, key: str, sequence: int) -> bool:
+        return self._sequence.get(key) == sequence
 
 # mysql.connector 连接/权限类错误号：判为"连不上"，不再试探建库建表
 # （1045 拒绝访问 / 2002 2003 找不到或连不上服务器 / 2013 连接丢失 …）
@@ -739,8 +1062,11 @@ def test_conn(db_type, url, user, pwd, dbname=""):
         else:
             return False, f"暂不支持类型: {db_type}"
         return True, "连接成功（含数据库校验）" if dbname else "连接成功"
-    except ImportError:
-        return False, f"缺少驱动：pip install {PIP_PKGS.get(db_type, '?')}"
+    except ImportError as e:
+        package = PIP_PKGS.get(db_type)
+        if not package:
+            return False, f"缺少驱动：{db_type} 的驱动包未配置"
+        raise MissingDriverError(db_type, package) from e
     except Exception as e:
         # 达梦驱动对一切连接失败只回报一句 "returned a result with an exception set"，
         # 单看这句分不出是网络不通还是密码错。翻译逻辑收敛在 db_auto_router 里
@@ -752,16 +1078,633 @@ def test_conn(db_type, url, user, pwd, dbname=""):
         return False, f"{type(e).__name__}: {e}"
 
 
+class DriverInstallDialog(tk.Toplevel):
+    """缺少驱动时的安装/取消弹窗；安装成功后回调重测连接。"""
+
+    def __init__(self, master, error: MissingDriverError, on_installed):
+        super().__init__(master)
+        self.error = error
+        self.on_installed = on_installed
+        self.title("缺少数据库驱动")
+        self.resizable(False, False)
+        self.transient(master)
+
+        frm = ttk.Frame(self, padding=20)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text=f"数据库类型：{error.db_type}").pack(anchor="w")
+        ttk.Label(frm, text=f"缺少驱动：{error.package}").pack(anchor="w")
+        ttk.Label(frm, text=f"Python：{_pip_python_executable()}").pack(anchor="w")
+        self.status_var = tk.StringVar(
+            value="点击“安装驱动”自动安装，成功后重新测试连接。"
+        )
+        ttk.Label(
+            frm,
+            textvariable=self.status_var,
+            wraplength=520,
+            justify="left",
+        ).pack(fill="x", pady=(12, 0))
+
+        buttons = ttk.Frame(frm)
+        buttons.pack(fill="x", pady=(16, 0))
+        self.install_btn = ttk.Button(
+            buttons, text="安装驱动", command=self._start_install
+        )
+        self.install_btn.pack(side="right")
+        self.cancel_btn = ttk.Button(
+            buttons, text="取消", command=self.destroy
+        )
+        self.cancel_btn.pack(side="right", padx=(0, 8))
+
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self.bind("<Escape>", lambda _event: self.destroy())
+        self.update_idletasks()
+        area = _target_work_area(master) or (
+            0,
+            0,
+            self.winfo_screenwidth(),
+            self.winfo_screenheight(),
+        )
+        _center_on(self, self.winfo_reqwidth(), self.winfo_reqheight(), area)
+        self.grab_set()
+
+    def _start_install(self):
+        self.install_btn.configure(state="disabled")
+        self.cancel_btn.configure(state="disabled")
+        self.status_var.set("正在安装驱动，请稍候...")
+
+        def work():
+            result = install_driver(self.error.package)
+            self.after(0, lambda: self._finish_install(result))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_install(self, result: dict):
+        if result.get("ok"):
+            self.destroy()
+            self.on_installed()
+            return
+
+        self.install_btn.configure(state="normal")
+        self.cancel_btn.configure(state="normal")
+        self.status_var.set("安装失败，可重试或取消。")
+        messagebox.showerror(
+            "驱动安装失败",
+            f"{result.get('message', '安装失败')}\n\n{result.get('output', '')}",
+            parent=self,
+        )
+
+
 def run_async(win, fn):
-    """后台线程跑 fn，完成后回主线程弹窗展示结果"""
+    """后台线程跑 fn，完成后回主线程展示结果或驱动安装交互。"""
     win.configure(cursor="watch")
 
     def work():
-        ok, msg = fn()
-        win.after(0, lambda: (win.configure(cursor=""),
-                              messagebox.showinfo("测试连接", ("✅ " if ok else "❌ ") + msg,
-                                                  parent=win)))
+        try:
+            ok, msg = fn()
+        except MissingDriverError as e:
+            win.after(
+                0,
+                lambda: (
+                    win.configure(cursor=""),
+                    DriverInstallDialog(win, e, lambda: run_async(win, fn)),
+                ),
+            )
+            return
+        except Exception as e:
+            win.after(
+                0,
+                lambda: (
+                    win.configure(cursor=""),
+                    messagebox.showerror(
+                        "测试连接",
+                        f"❌ {type(e).__name__}: {e}",
+                        parent=win,
+                    ),
+                ),
+            )
+            return
+
+        win.after(
+            0,
+            lambda: (
+                win.configure(cursor=""),
+                messagebox.showinfo(
+                    "测试连接",
+                    ("✅ " if ok else "❌ ") + msg,
+                    parent=win,
+                ),
+            ),
+        )
+
     threading.Thread(target=work, daemon=True).start()
+
+
+class DataSourceBrowserWindow(tk.Toplevel):
+    """数据源浏览窗口：表列表、表结构、数据预览与只读 SQL 查询。"""
+
+    def __init__(self, master, ds: dict, db_code: str):
+        super().__init__(master)
+        self.ds = ds
+        self.db_code = db_code
+        self._closed = False
+        self._gate = _BrowserRequestGate()
+        self._tables = []
+        self._current_table = None
+        self._search_after_id = None
+
+        self.withdraw()
+        self.title("业务表信息")
+        self.transient(master)
+        # 行分隔线要在结果表首次渲染前装好；图片由窗口持有防 GC（同主窗口）
+        self._grid_images = _install_result_grid_style(ttk.Style(self), self)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda _event: self._on_close())
+
+        top = ttk.Frame(self, padding=(12, 8))
+        top.pack(fill="x")
+        info = (
+            f"{db_code} · {ds.get('db_type', '')} · {ds.get('conn_url', '')} · "
+            f"schema={ds.get('db_schema') or '默认'}"
+        )
+        ttk.Label(top, text=info).pack(side="left")
+        ttk.Button(top, text="刷新", command=self._on_refresh).pack(side="right")
+        ttk.Button(top, text="关闭", command=self._on_close).pack(
+            side="right", padx=(0, 8)
+        )
+
+        body = ttk.Panedwindow(self, orient="horizontal")
+        body.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        left = ttk.Frame(body, padding=(0, 0, 8, 0))
+        right = ttk.Frame(body, padding=(8, 0, 0, 0))
+        body.add(left, weight=1)
+        body.add(right, weight=4)
+
+        ttk.Label(left, text="搜索表").pack(anchor="w")
+        self.search_var = tk.StringVar()
+        self.search_entry = ttk.Entry(left, textvariable=self.search_var)
+        self.search_entry.pack(fill="x", pady=(4, 8))
+        self.search_entry.bind("<KeyRelease>", self._on_search_changed)
+        self.table_status = ttk.Label(left, text="加载中...", foreground="#555")
+        self.table_status.pack(anchor="w")
+        self.table_tree = _make_scrollable_tree(
+            left, ("__row__", "table_name", "table_comment")
+        )
+        self.table_tree.heading("table_name", text="表名")
+        self.table_tree.heading("table_comment", text="注释")
+        self.table_tree.column("table_name", width=180, anchor="w")
+        self.table_tree.column("table_comment", width=220, anchor="w")
+
+        self._query_expanded = False
+        self._query_sash = None
+
+        self.query_bar = ttk.Frame(right)
+        self.query_bar.pack(side="bottom", fill="x", pady=(8, 0))
+        self.query_bar_status = ttk.Label(
+            self.query_bar, text="SQL 查询已收起", foreground="#64748B"
+        )
+        self.query_bar_status.pack(side="left", fill="x", expand=True)
+        self.query_toggle_btn = ttk.Button(
+            self.query_bar, text="展开查询", command=self._toggle_query_drawer
+        )
+        self.query_toggle_btn.pack(side="right")
+
+        self.right_body = ttk.Panedwindow(right, orient="vertical")
+        self.right_body.pack(fill="both", expand=True)
+        self.notebook = ttk.Notebook(self.right_body)
+        self.right_body.add(self.notebook, weight=3)
+        self.structure_tab = ttk.Frame(self.notebook)
+        self.index_tab = ttk.Frame(self.notebook)
+        self.preview_tab = ttk.Frame(self.notebook)
+        self.notebook.add(self.structure_tab, text="表结构")
+        self.notebook.add(self.index_tab, text="索引")
+        self.notebook.add(self.preview_tab, text="数据预览")
+
+        self.schema_status = ttk.Label(
+            self.structure_tab, text="请选择表", foreground="#555"
+        )
+        self.schema_status.pack(anchor="w", padx=6, pady=6)
+        self.schema_tree = _make_scrollable_tree(
+            self.structure_tab, ("field", "comment", "type")
+        )
+        self.schema_tree.heading("field", text="字段名称")
+        self.schema_tree.heading("comment", text="注释")
+        self.schema_tree.heading("type", text="字段类型（长度）")
+        self.schema_tree.column("field", width=160, anchor="w")
+        self.schema_tree.column("comment", width=260, anchor="w")
+        self.schema_tree.column("type", width=220, anchor="w")
+
+        self.index_status = ttk.Label(
+            self.index_tab, text="请选择表", foreground="#555"
+        )
+        self.index_status.pack(anchor="w", padx=6, pady=6)
+        self.index_tree = _make_scrollable_tree(
+            self.index_tab,
+            (
+                "index_name",
+                "column_name",
+                "is_unique",
+                "is_primary",
+                "seq_in_index",
+                "index_type",
+                "comment",
+            ),
+        )
+        self.index_tree.heading("index_name", text="索引名称")
+        self.index_tree.heading("column_name", text="字段名称")
+        self.index_tree.heading("is_unique", text="是否唯一")
+        self.index_tree.heading("is_primary", text="是否主键")
+        self.index_tree.heading("seq_in_index", text="列序号")
+        self.index_tree.heading("index_type", text="索引类型")
+        self.index_tree.heading("comment", text="备注")
+        self.index_tree.column("index_name", width=160, anchor="w")
+        self.index_tree.column("column_name", width=140, anchor="w")
+        self.index_tree.column("is_unique", width=80, anchor="center")
+        self.index_tree.column("is_primary", width=80, anchor="center")
+        self.index_tree.column("seq_in_index", width=60, anchor="center")
+        self.index_tree.column("index_type", width=100, anchor="w")
+        self.index_tree.column("comment", width=220, anchor="w")
+
+        self.preview_status = ttk.Label(
+            self.preview_tab, text="请选择表", foreground="#555"
+        )
+        self.preview_status.pack(anchor="w", padx=6, pady=6)
+        self.preview_tree = _make_scrollable_tree(self.preview_tab)
+        self.table_tree.bind("<<TreeviewSelect>>", self._on_table_select)
+
+        self.query_box = ttk.LabelFrame(self.right_body, text="SQL 查询（只读）")
+        self.sql_text = tk.Text(self.query_box, height=3, wrap="none")
+        self.sql_text.pack(fill="x", padx=6, pady=6)
+
+        query_buttons = ttk.Frame(self.query_box)
+        query_buttons.pack(fill="x", padx=6)
+        self.query_btn = ttk.Button(
+            query_buttons, text="执行查询", command=self._on_execute_query
+        )
+        self.query_btn.pack(side="left")
+        ttk.Button(
+            query_buttons, text="清空", command=self._on_clear_query
+        ).pack(side="left", padx=(8, 0))
+        ttk.Button(
+            query_buttons, text="收起", command=self._toggle_query_drawer
+        ).pack(side="right")
+        self.query_status = ttk.Label(
+            self.query_box, text="", foreground="#555"
+        )
+        self.query_status.pack(anchor="w", padx=6, pady=6)
+        self.query_tree = _make_scrollable_tree(self.query_box)
+        self.query_tree.configure(height=6)
+        self.table_tree.bind("<Double-1>", self._on_table_double_click)
+
+        self.update_idletasks()
+        area = _target_work_area(master) or (
+            0,
+            0,
+            self.winfo_screenwidth(),
+            self.winfo_screenheight(),
+        )
+        target_width, target_height = browser_window_size(master)
+        _center_on(self, target_width, target_height, area)
+        self.deiconify()
+        self._load_tables("%")
+
+    def _is_alive(self) -> bool:
+        if self._closed:
+            return False
+        try:
+            return bool(self.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def _on_close(self):
+        self._closed = True
+        self.destroy()
+
+    def _run_browser_task(
+        self,
+        key: str,
+        fn,
+        on_success,
+        on_error,
+        on_missing_driver=None,
+        on_finish=None,
+    ):
+        sequence = self._gate.next(key)
+
+        def work():
+            try:
+                result = fn()
+            except ImportError as e:
+                package = PIP_PKGS.get(self.ds.get("db_type", ""))
+                error = (
+                    MissingDriverError(self.ds.get("db_type", ""), package)
+                    if package
+                    else e
+                )
+                self.after(
+                    0,
+                    lambda: self._finish_browser_task(
+                        key,
+                        sequence,
+                        error=error,
+                        on_error=on_error,
+                        on_missing_driver=on_missing_driver,
+                        on_finish=on_finish,
+                    ),
+                )
+            except Exception as e:
+                self.after(
+                    0,
+                    lambda: self._finish_browser_task(
+                        key,
+                        sequence,
+                        error=e,
+                        on_error=on_error,
+                        on_missing_driver=on_missing_driver,
+                        on_finish=on_finish,
+                    ),
+                )
+            else:
+                self.after(
+                    0,
+                    lambda: self._finish_browser_task(
+                        key,
+                        sequence,
+                        result=result,
+                        on_success=on_success,
+                        on_finish=on_finish,
+                    ),
+                )
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_browser_task(
+        self,
+        key: str,
+        sequence: int,
+        result=None,
+        error=None,
+        on_success=None,
+        on_error=None,
+        on_missing_driver=None,
+        on_finish=None,
+    ):
+        if not self._is_alive() or not self._gate.is_current(key, sequence):
+            return
+        try:
+            if error is not None:
+                if isinstance(error, MissingDriverError) and on_missing_driver:
+                    DriverInstallDialog(self, error, on_missing_driver)
+                else:
+                    on_error(error)
+            else:
+                on_success(result)
+        finally:
+            if on_finish:
+                on_finish()
+
+    def _load_tables(self, keyword: str = "%"):
+        self.table_status.configure(text="加载中...")
+        from db_auto_router.introspection import search_tables_by_keyword
+
+        self._run_browser_task(
+            "tables",
+            lambda: search_tables_by_keyword(
+                keyword, self.ds, self.db_code, limit=1000
+            ),
+            self._apply_tables,
+            self._show_table_error,
+            on_missing_driver=lambda: self._load_tables(keyword),
+        )
+
+    def _apply_tables(self, result: dict):
+        self._tables = result.get("data", [])
+        rows = [
+            (item.get("table_name", ""), item.get("table_comment", ""))
+            for item in self._tables
+        ]
+        _populate_result_tree(
+            self.table_tree,
+            ("table_name", "table_comment"),
+            rows,
+            headings={"table_name": "表名", "table_comment": "注释"},
+        )
+        self.table_status.configure(text=f"共 {len(rows)} 张表")
+        # 默认选中第一张表：打开窗口/刷新/搜索后结构、索引、预览立即有内容，
+        # 不用再点一下。selection_set 会触发 <<TreeviewSelect>> 走同一条加载链路
+        children = self.table_tree.get_children()
+        if children:
+            self.table_tree.selection_set(children[0])
+            self.table_tree.focus(children[0])
+            self.table_tree.see(children[0])
+
+    def _show_table_error(self, error: BaseException):
+        self.table_status.configure(
+            text=f"加载失败：{type(error).__name__}: {error}",
+            foreground="#C00000",
+        )
+
+    def _on_search_changed(self, _event=None):
+        if self._search_after_id is not None:
+            self.after_cancel(self._search_after_id)
+        keyword = self.search_var.get().strip() or "%"
+        self._search_after_id = self.after(
+            300, lambda: self._load_tables(keyword)
+        )
+
+    def _selected_table_name(self):
+        selected = self.table_tree.selection()
+        if not selected:
+            return None
+        return self.table_tree.set(selected[0], "table_name")
+
+    def _on_table_select(self, _event=None):
+        table_name = self._selected_table_name()
+        if not table_name or table_name == self._current_table:
+            return
+        self._current_table = table_name
+        self._load_table_details(table_name)
+
+    def _load_table_details(self, table_name: str):
+        self.schema_status.configure(text="加载中...")
+        self.index_status.configure(text="加载中...")
+        self.preview_status.configure(text="加载中...")
+        from db_auto_router.introspection import get_table_schema
+
+        self._run_browser_task(
+            f"schema:{table_name}",
+            lambda: get_table_schema(table_name, self.ds, self.db_code),
+            self._apply_schema,
+            self._show_schema_error,
+            on_missing_driver=lambda: self._load_table_details(table_name),
+        )
+        preview_sql = table_preview_sql(
+            table_name, self.ds.get("db_type", "")
+        )
+        self._run_browser_task(
+            f"preview:{table_name}",
+            lambda: execute_browser_read_only(
+                preview_sql, self.ds, self.db_code,
+                max_rows=100, summarize=False,
+            ),
+            self._apply_preview,
+            self._show_preview_error,
+            on_missing_driver=lambda: self._load_table_details(table_name),
+        )
+
+    def _apply_schema(self, schema: dict):
+        columns = schema.get("columns", [])
+        indexes = schema.get("indexes", [])
+        # 表结构/索引与数据预览同一渲染：行号、斑马纹、行分隔线、内容自适应列宽
+        _populate_result_tree(
+            self.schema_tree,
+            ("field", "comment", "type"),
+            flatten_table_columns(schema),
+            headings={
+                "field": "字段名称",
+                "comment": "注释",
+                "type": "字段类型（长度）",
+            },
+        )
+        _populate_result_tree(
+            self.index_tree,
+            (
+                "index_name",
+                "column_name",
+                "is_unique",
+                "is_primary",
+                "seq_in_index",
+                "index_type",
+                "comment",
+            ),
+            flatten_table_indexes(schema),
+            headings={
+                "index_name": "索引名称",
+                "column_name": "字段名称",
+                "is_unique": "是否唯一",
+                "is_primary": "是否主键",
+                "seq_in_index": "列序号",
+                "index_type": "索引类型",
+                "comment": "备注",
+            },
+        )
+        self.schema_status.configure(text="表结构加载完成")
+        self.index_status.configure(
+            text=f"共 {len(indexes)} 个索引" if indexes else "无索引"
+        )
+
+    def _show_schema_error(self, error: BaseException):
+        message = f"加载失败：{type(error).__name__}: {error}"
+        self.schema_status.configure(text=message, foreground="#C00000")
+        self.index_status.configure(text=message, foreground="#C00000")
+
+    def _apply_preview(self, result: dict):
+        rows, columns = browser_result_rows(result)
+        _populate_result_tree(
+            self.preview_tree, columns, rows, show_row_number=False
+        )
+        parts = [
+            f"{result.get('total_rows', len(rows))} 行",
+            f"{result.get('execution_time_ms', 0)} ms",
+        ]
+        if result.get("warning"):
+            parts.append(str(result["warning"]))
+        if result.get("note"):
+            parts.append(str(result["note"]))
+        self.preview_status.configure(text=" | ".join(parts))
+
+    def _show_preview_error(self, error: BaseException):
+        self.preview_status.configure(
+            text=f"预览失败：{type(error).__name__}: {error}",
+            foreground="#C00000",
+        )
+
+    def _on_table_double_click(self, _event=None):
+        table_name = self._selected_table_name()
+        if not table_name:
+            return
+        sql = table_preview_sql(table_name, self.ds.get("db_type", ""))
+        self.sql_text.delete("1.0", "end")
+        self.sql_text.insert("1.0", sql)
+        if not self._query_expanded:
+            self._toggle_query_drawer()
+        self._set_query_bar_status(self._sql_summary())
+        self.sql_text.focus_set()
+
+    def _on_execute_query(self):
+        sql = self.sql_text.get("1.0", "end").strip()
+        if not sql:
+            self.query_status.configure(text="请输入 SQL")
+            self._set_query_bar_status("请输入 SQL")
+            return
+        self.query_btn.configure(state="disabled")
+        self.query_status.configure(text="查询中...")
+        self._set_query_bar_status("查询中...")
+        self._run_browser_task(
+            "query",
+            lambda: execute_browser_read_only(sql, self.ds, self.db_code),
+            self._apply_query_result,
+            self._show_query_error,
+            on_missing_driver=lambda: self._on_execute_query(),
+            on_finish=lambda: self.query_btn.configure(state="normal"),
+        )
+
+    def _apply_query_result(self, result: dict):
+        rows, columns = browser_result_rows(result)
+        _populate_result_tree(self.query_tree, columns, rows)
+        parts = [
+            f"{result.get('total_rows', len(rows))} 行",
+            f"{result.get('execution_time_ms', 0)} ms",
+        ]
+        if result.get("warning"):
+            parts.append(str(result["warning"]))
+        if result.get("note"):
+            parts.append(str(result["note"]))
+        status = " | ".join(parts)
+        self.query_status.configure(text=status)
+        self._set_query_bar_status(status)
+
+    def _show_query_error(self, error: BaseException):
+        _populate_result_tree(self.query_tree, (), [])
+        status = f"查询失败：{type(error).__name__}: {error}"
+        self.query_status.configure(text=status, foreground="#C00000")
+        self._set_query_bar_status(status)
+
+    def _on_clear_query(self):
+        self.sql_text.delete("1.0", "end")
+        _populate_result_tree(self.query_tree, (), [])
+        self.query_status.configure(text="")
+        self._set_query_bar_status("SQL 查询已清空")
+
+    def _toggle_query_drawer(self):
+        if self._query_expanded:
+            try:
+                self._query_sash = self.right_body.sashpos(0)
+            except tk.TclError:
+                self._query_sash = None
+            self.right_body.forget(self.query_box)
+            self._query_expanded = False
+            self.query_toggle_btn.configure(text="展开查询")
+            return
+
+        self.right_body.add(self.query_box, weight=2)
+        self._query_expanded = True
+        self.query_toggle_btn.configure(text="收起查询")
+        self.update_idletasks()
+        try:
+            position = self._query_sash or int(self.right_body.winfo_height() * 0.5)
+            self.right_body.sashpos(0, position)
+        except tk.TclError:
+            pass
+
+    def _sql_summary(self) -> str:
+        sql = self.sql_text.get("1.0", "end").strip().replace("\n", " ")
+        return sql if len(sql) <= 80 else sql[:77] + "..."
+
+    def _set_query_bar_status(self, text: str):
+        self.query_bar_status.configure(text=text)
+
+    def _on_refresh(self):
+        self._load_tables("%")
 
 
 def get_backend(forced=None):
@@ -1084,7 +2027,7 @@ class App(tk.Tk):
         self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=self._on_xscroll)
         self.tree.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
-        self.tree.bind("<Double-1>", lambda e: self.on_edit())
+        self.tree.bind("<Double-1>", lambda e: self.on_browse())
         self.tree.bind("<Configure>", self._on_tree_resize)
         # 手工拖列：松手时拿当前宽度和"代码上次写入的宽度"对比，变了的就是用户拖的
         self.tree.bind("<ButtonRelease-1>", self._on_click_release)
@@ -1440,7 +2383,7 @@ class App(tk.Tk):
         self._autofit()
         self.status.configure(
             foreground="#555",
-            text=f"共 {len(self._rows)} 条 ｜ {fp_text} ｜ 双击行编辑 ｜ 同色系=同一工作空间（项目）｜ "
+            text=f"共 {len(self._rows)} 条 ｜ {fp_text} ｜ 双击行查看/查询 ｜ 同色系=同一工作空间（项目）｜ "
                  f"保存后 MCP 下一次查询自动生效（秒级），无需调 refresh_datasources ｜ "
                  f"MCP 版本 v{cfg.MCP_SERVER_INFO['version']}")
         if self._first:
@@ -1574,6 +2517,14 @@ class App(tk.Tk):
                 return self.reload()
             messagebox.showerror("添加失败", msg, parent=self)
             vals = dlg.result
+
+    def on_browse(self):
+        row = self._sel()
+        if not row:
+            return
+        d, _name, code, _type, _url, _user, _schema, _isdef, _wconf = row
+        ds = row_to_datasource(row, self.backend.fetch_pwd(d, code))
+        DataSourceBrowserWindow(self, ds, code)
 
     def on_edit(self):
         row = self._sel()
