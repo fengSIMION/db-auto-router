@@ -3,9 +3,10 @@
 
 __author__ = "fengkeju"
 import os
-from pathlib import Path
+import sys
 
 from .logcfg import logger
+from .runtime_paths import application_base_dir
 
 # ------------------------------------------------------------------------------
 # 配置项（从环境变量读取）
@@ -14,7 +15,9 @@ from .logcfg import logger
 #   mysql  — 数据源配置存独立 MySQL 服务的配置库（原有方式，默认）
 #   sqlite — 数据源配置存包基目录下的 datasources.db 文件（随目录分发，
 #            DB Browser (SQLite) 维护，首次运行自动建库建表）
-CFG_MODE = os.environ.get("MCP_CONFIG_MODE", "mysql").strip().lower()
+CFG_MODE = os.environ.get(
+    "MCP_CONFIG_MODE", "sqlite" if getattr(sys, "frozen", False) else "mysql"
+).strip().lower()
 if CFG_MODE not in ("mysql", "sqlite"):
     logger.warning(f"MCP_CONFIG_MODE={CFG_MODE!r} 无法识别（仅支持 mysql/sqlite），回退为 mysql 模式")
     CFG_MODE = "mysql"
@@ -24,7 +27,7 @@ _SQLITE_PATH_RAW = os.environ.get("MCP_CONFIG_SQLITE_PATH", "datasources.db").st
 if os.path.isabs(_SQLITE_PATH_RAW):
     SQLITE_DB_PATH = _SQLITE_PATH_RAW
 else:
-    SQLITE_DB_PATH = str(Path(__file__).resolve().parent.parent / _SQLITE_PATH_RAW)
+    SQLITE_DB_PATH = str(application_base_dir() / _SQLITE_PATH_RAW)
 
 CFG_HOST = os.environ.get("MCP_CONFIG_HOST", "127.0.0.1")
 CFG_PORT = int(os.environ.get("MCP_CONFIG_PORT", "3306"))
@@ -117,7 +120,7 @@ if _AUDIT_DIR_RAW.lower() == "off":
 elif os.path.isabs(_AUDIT_DIR_RAW):
     AUDIT_LOG_DIR = _AUDIT_DIR_RAW
 else:
-    AUDIT_LOG_DIR = str(Path(__file__).resolve().parent.parent / _AUDIT_DIR_RAW)
+    AUDIT_LOG_DIR = str(application_base_dir() / _AUDIT_DIR_RAW)
 AUDIT_ENABLED = AUDIT_LOG_DIR.lower() != "off"
 # query_audit_log 默认扫描最近多少天的审计文件（按文件名里的 YYYYMMDD 判定，不看 mtime）。
 # 原实现硬编码只取最近 3 个文件——一个用于追溯"到底执行了什么"的工具，第 4 天以前的

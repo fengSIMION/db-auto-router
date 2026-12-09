@@ -98,6 +98,10 @@ def test_cli_reports_missing_modules_as_json(tmp_path):
         "mcp",
         "dotenv",
         "sqlglot",
+        "fastapi",
+        "starlette",
+        "uvicorn",
+        "webview",
     }
     assert isinstance(payload["missing"], list)
 
@@ -106,7 +110,7 @@ def test_launcher_runs_environment_check_before_gui():
     launcher = (ROOT / "start_datasource_manager.bat").read_text(encoding="ascii")
 
     check_pos = launcher.find("check_environment.ps1")
-    gui_pos = launcher.find('start "" "%PYW%" tools\\manage_datasources_gui.py')
+    gui_pos = launcher.find('start "" "%PYW%" tools\\webui_app.py --desktop')
 
     assert check_pos >= 0
     assert gui_pos >= 0

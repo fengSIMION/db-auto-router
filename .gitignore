@@ -10,8 +10,25 @@ docs/superpowers/
 # 运行时数据（含密码与审计日志，禁止入库）
 data/
 logs/
+datasources.db
+ui-theme.json
+datasource-health.json
 *.db-wal
 *.db-shm
 
+# 打包产物
+build/
+dist/
+
 # 备份
 *.bak-*
+
+# IDE 本机配置
+.idea/
+
+# 本机环境变量（含配置库密码，禁止入库）
+.env
+
+# 打包依赖的原厂客户端二进制（体积大，不随仓库分发；获取方式见 packaging/vendor/*/README.txt）
+packaging/vendor/**/*.exe
+packaging/vendor/**/*.dll

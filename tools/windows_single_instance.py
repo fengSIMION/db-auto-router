@@ -11,6 +11,8 @@ from ctypes import wintypes
 ERROR_ALREADY_EXISTS = 183
 MUTEX_NAME = "Local\\db-auto-router-datasource-manager-v5"
 WINDOW_TITLE_PREFIX = "数据源管理 · db-auto-router"
+WEBUI_MUTEX_NAME = "Local\\db-auto-router-datasource-manager-webui-v1"
+WEBUI_WINDOW_TITLE_PREFIX = "DataPilot · MCP 数据源控制台"
 
 SW_SHOW = 5
 SW_RESTORE = 9
@@ -56,7 +58,7 @@ def restore_existing_window(title_prefix: str = WINDOW_TITLE_PREFIX) -> bool:
     if sys.platform != "win32":
         return False
     user32 = ctypes.WinDLL("user32", use_last_error=True)
-    for _ in range(20):
+    for _ in range(100):
         hwnd = _find_window(user32, title_prefix)
         if hwnd:
             command = SW_RESTORE if user32.IsIconic(hwnd) else SW_SHOW
@@ -74,10 +76,18 @@ def restore_existing_window(title_prefix: str = WINDOW_TITLE_PREFIX) -> bool:
             user32.SetForegroundWindow(hwnd)
             return True
         time.sleep(0.1)
+    if sys.platform == "win32":
+        user32.MessageBoxW(
+            0,
+            "DataPilot 正在启动中，请稍候片刻再试。",
+            "DataPilot",
+            0x40,
+        )
     return False
 
 
-def claim_or_restore(kernel32=None, get_last_error=None, restore_fn=None) -> bool:
+def claim_or_restore(kernel32=None, get_last_error=None, restore_fn=None,
+                     mutex_name=MUTEX_NAME) -> bool:
     """Return True for the primary process; restore the primary and return False otherwise."""
     global _mutex_handle
     if sys.platform != "win32" and kernel32 is None:
@@ -87,7 +97,7 @@ def claim_or_restore(kernel32=None, get_last_error=None, restore_fn=None) -> boo
     get_last_error = get_last_error or ctypes.get_last_error
     restore_fn = restore_fn or restore_existing_window
 
-    handle = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+    handle = kernel32.CreateMutexW(None, False, mutex_name)
     if not handle:
         return True
     if get_last_error() == ERROR_ALREADY_EXISTS:
@@ -97,3 +107,10 @@ def claim_or_restore(kernel32=None, get_last_error=None, restore_fn=None) -> boo
 
     _mutex_handle = handle
     return True
+
+
+def claim_or_restore_webui() -> bool:
+    return claim_or_restore(
+        mutex_name=WEBUI_MUTEX_NAME,
+        restore_fn=lambda: restore_existing_window(WEBUI_WINDOW_TITLE_PREFIX),
+    )

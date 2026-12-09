@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""18 个 MCP 工具包装（docstring 即工具描述；原 14 个的签名与 docstring 保持兼容，
+"""23 个 MCP 工具包装（docstring 即工具描述；原 14 个的签名与 docstring 保持兼容，
 v4.5 新增 explain_query / slow_queries / extend_transaction，并在 begin_transaction
 追加可选参数 idle_timeout；后续新增 db_health）
 description 卫生：只写契约（做什么/何时用/约束/返回什么），不写版本沿革——
@@ -10,21 +10,18 @@ description 卫生：只写契约（做什么/何时用/约束/返回什么）�
 
 __author__ = "fengkeju"
 import os
-import re
 import json
 import asyncio
-from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
 from mcp.server.mcpserver import Context
 
-from .config import (AUDIT_ENABLED, AUDIT_LOG_DIR, AUDIT_SCAN_DAYS,
-                     AUDIT_RETAIN_DAYS, MAX_POOL_SIZE, WRITE_CONFIRM_MODE,
+from .config import (MAX_POOL_SIZE, WRITE_CONFIRM_MODE,
                      WRITE_ESTIMATE_MODE, QUERY_TIMEOUT_MAX)
 from .logcfg import logger
 from .errors import ToolFailure
-from .audit import audit_log
+from .audit import audit_log, read_audit_entries, cleanup_old_audit_logs
 from .workspace import _discover_workspace_dir
 from .datasources import load_datasources, get_default_db_code
 from . import workspace  # 通过属性访问 _workspace_dir（global 重绑定，禁止 from-import）
@@ -46,6 +43,8 @@ from .explain import explain_query_impl, slow_queries_impl
 from .dbhealth import db_health_impl
 from .confirm import _confirm_write_if_needed
 from . import dump as dump_module
+from . import jobs
+from . import query_registry
 
 
 # ------------------------------------------------------------------------------
@@ -71,7 +70,20 @@ async def _run_db(fn, *args, **kwargs):
         return await asyncio.to_thread(fn, *args, **kwargs)
 
 
-def _audit_error(tool: str, db_code: str, sql: str, exc: BaseException, txn_id: str = None) -> None:
+def _audit_meta(resolved) -> dict:
+    ds = (resolved or {}).get("ds", {})
+    return {
+        "project_name": ds.get("project_name", ""),
+        "workspace_dir": ds.get("workspace_dir", ""),
+    }
+
+
+def _audit_ok(tool: str, resolved, sql: str, **kwargs) -> None:
+    audit_log(tool, resolved["db_code"], sql, status="ok",
+              **_audit_meta(resolved), **kwargs)
+
+
+def _audit_error(tool: str, db_code: str, sql: str, exc: BaseException, txn_id: str = None, resolved=None) -> None:
     """错误路径统一落审计——detail 与 db_code 都不许丢。
 
     原实现 `except ToolFailure: audit_log(..., status="error")` 不传 detail，
@@ -85,12 +97,12 @@ def _audit_error(tool: str, db_code: str, sql: str, exc: BaseException, txn_id: 
     """
     audit_log(tool, db_code or "", sql, status="error",
               detail=(getattr(exc, "message", None) or str(exc) or type(exc).__name__),
-              txn_id=txn_id)
+              txn_id=txn_id, **_audit_meta(resolved))
 
 
 # --- 工具实现（参数名/工具名与 v2.x 兼容；docstring 即工具 description） ---
 
-async def query(sql: str, db_code: Optional[str] = None, max_rows: Optional[int] = None, timeout: Optional[int] = None, txn_id: Optional[str] = None, ctx: Context = None) -> dict[str, Any]:
+async def query(sql: str, db_code: Optional[str] = None, max_rows: Optional[int] = None, timeout: Optional[int] = None, txn_id: Optional[str] = None, query_id: Optional[str] = None, ctx: Context = None) -> dict[str, Any]:
     """执行只读 SQL 查询。根据当前工作空间自动路由至对应数据源（默认取 is_default=1 的数据源，可用 list_datasources 查看）。仅支持 SELECT / SHOW / DESC / EXPLAIN / WITH 语句。支持跨库查询语法：db_code.table_name 或 database.table_name。未指定 LIMIT 时自动追加 LIMIT 1000；结果超过 50 行返回摘要（前 10 行 + total_rows 总数）。返回值含 execution_time_ms（执行耗时，>1000ms 视为慢查询）与 dialect（数据库类型，如 mysql / dm / postgres / oracle / gaussdb）。max_rows 可覆盖默认 1000 行上限（重分析场景用），但不得超过硬顶 50000 行（MCP_QUERY_MAX_ROWS_CAP 可调）；超顶时夹回硬顶，并在返回值的 warning 中说明，需要更大结果集请改用 export_csv 落文件。timeout 可覆盖默认 30 秒超时（长查询用，单位秒），但不得超过硬顶 600 秒（MCP_QUERY_TIMEOUT_MAX 可调），超顶时同样夹回并在 warning 中说明。txn_id 用于在指定事务中执行（配合 begin_transaction 使用；事务内同样仅允许只读语句，事务内写数据请用 execute 配合 txn_id，会走服务端确认）。注意：传入 txn_id 时走事务专用连接，max_rows 与 timeout 均不生效（按默认上限与超时执行）。"""
     if ctx is not None:
         await _discover_workspace_dir(ctx)
@@ -108,6 +120,7 @@ async def query(sql: str, db_code: Optional[str] = None, max_rows: Optional[int]
         _audit_error("query", db_code or "", sql, e)
         raise
     resolved_db_code = db_code or ""
+    resolved = None
     try:
         resolved = await workspace._resolve_datasource(db_code)
         resolved_db_code = resolved["db_code"]
@@ -116,6 +129,8 @@ async def query(sql: str, db_code: Optional[str] = None, max_rows: Optional[int]
         # 再报没有可用数据源"的既有排序（第一层在解析前跑）
         validate_read_statement_ast(sql, resolved["ds"].get("db_type", ""))
         if txn_id:
+            if query_id:
+                raise ToolFailure("事务内查询暂不支持 query_id 取消")
             result_data = await _run_db(execute_in_transaction, txn_id, sql)
             # 第三层对事务内执行豁免：MySQL 上开只读会隐式提交用户在飞的事务。
             # 如实标注，不让调用方以为这条查询有数据库级兜底
@@ -129,22 +144,23 @@ async def query(sql: str, db_code: Optional[str] = None, max_rows: Optional[int]
             progress_cb = make_progress_reporter(loop, ctx.report_progress if ctx else None)
             result_data = await _run_db(execute_read_only_query, sql, resolved["ds"],
                                         resolved["db_code"], max_rows=max_rows, timeout=timeout,
-                                        progress_cb=progress_cb)
+                                        progress_cb=progress_cb, query_id=query_id)
         audit_log("query", resolved["db_code"], sql, status="ok",
                   execution_time_ms=result_data.get("execution_time_ms") if isinstance(result_data, dict) else None,
-                  rows=result_data.get("total_rows") if isinstance(result_data, dict) else None, txn_id=txn_id)
+                  rows=result_data.get("total_rows") if isinstance(result_data, dict) else None, txn_id=txn_id,
+                  **_audit_meta(resolved))
         return _normalize_result(result_data)
     except PermissionError as e:
         # 第二层拒绝：与第一层同类型直通。不直通会被下面的 except Exception 包成
         # ToolFailure("PermissionError: ...")，错误形状与第一层不一致，
         # 技能层按文案匹配的分支会失配
-        _audit_error("query", resolved_db_code, sql, e, txn_id)
+        _audit_error("query", resolved_db_code, sql, e, txn_id, resolved)
         raise
     except ToolFailure as e:
-        _audit_error("query", resolved_db_code, sql, e, txn_id)
+        _audit_error("query", resolved_db_code, sql, e, txn_id, resolved)
         raise
     except Exception as e:
-        _audit_error("query", resolved_db_code, sql, e, txn_id)
+        _audit_error("query", resolved_db_code, sql, e, txn_id, resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
 
 
@@ -155,6 +171,7 @@ async def execute(sql: str, db_code: Optional[str] = None, txn_id: Optional[str]
     if not sql:
         raise ToolFailure("缺少必要参数: sql")
     resolved_db_code = db_code or ""
+    resolved = None
     try:
         resolved = await workspace._resolve_datasource(db_code)
         resolved_db_code = resolved["db_code"]
@@ -224,15 +241,15 @@ async def execute(sql: str, db_code: Optional[str] = None, txn_id: Optional[str]
         _rows = result_data.get("affected_rows") if isinstance(result_data, dict) else None
         if _rows is None and isinstance(result_data, dict):
             _rows = result_data.get("total_affected_rows")
-        audit_log("execute", resolved["db_code"], sql, status="ok",
+        _audit_ok("execute", resolved, sql,
                   execution_time_ms=result_data.get("execution_time_ms") if isinstance(result_data, dict) else None,
                   rows=_rows, txn_id=txn_id)
         return _normalize_result(result_data)
     except ToolFailure as e:
-        _audit_error("execute", resolved_db_code, sql, e, txn_id)
+        _audit_error("execute", resolved_db_code, sql, e, txn_id, resolved)
         raise
     except Exception as e:
-        _audit_error("execute", resolved_db_code, sql, e, txn_id)
+        _audit_error("execute", resolved_db_code, sql, e, txn_id, resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
 
 
@@ -241,16 +258,17 @@ async def begin_transaction(db_code: Optional[str] = None, idle_timeout: Optiona
     if ctx is not None:
         await _discover_workspace_dir(ctx)
     try:
+        resolved = None
         resolved = await workspace._resolve_datasource(db_code)
         result = await _run_db(begin_transaction_impl, resolved["ds"], resolved["db_code"],
                                None, idle_timeout)
-        audit_log("begin_transaction", resolved["db_code"], "", status="ok", detail=result["txn_id"])
+        _audit_ok("begin_transaction", resolved, "", detail=result["txn_id"])
         return _normalize_result(result)
     except ToolFailure as e:
-        _audit_error("begin_transaction", db_code or "", "", e)
+        _audit_error("begin_transaction", db_code or "", "", e, resolved=resolved)
         raise
     except Exception as e:
-        _audit_error("begin_transaction", db_code or "", "", e)
+        _audit_error("begin_transaction", db_code or "", "", e, resolved=resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
 
 
@@ -265,7 +283,8 @@ async def extend_transaction(txn_id: str, extend_seconds: Optional[int] = None, 
         # 而不是让它悄悄复活（连接可能已被回滚关闭）
         await asyncio.to_thread(_cleanup_expired_transactions)
         result = await _run_db(extend_transaction_impl, txn_id, extend_seconds)
-        audit_log("extend_transaction", result.get("db_code", ""), "", status="ok", detail=txn_id)
+        audit_log("extend_transaction", result.get("db_code", ""), "", status="ok", detail=txn_id,
+                  project_name=result.get("project_name", ""), workspace_dir=result.get("workspace_dir", ""))
         return _normalize_result(result)
     except ToolFailure as e:
         # 失败时拿不到 db_code（事务已不在注册表里），至少把 txn_id 与原因带上——
@@ -286,7 +305,8 @@ async def commit_transaction(txn_id: str, ctx: Context = None) -> dict[str, Any]
     try:
         _cleanup_expired_transactions()
         result = await _run_db(_end_transaction, txn_id, True)
-        audit_log("commit_transaction", result.get("db_code", ""), "", status="ok", detail=txn_id)
+        audit_log("commit_transaction", result.get("db_code", ""), "", status="ok", detail=txn_id,
+                  project_name=result.get("project_name", ""), workspace_dir=result.get("workspace_dir", ""))
         return _normalize_result(result)
     except ToolFailure as e:
         _audit_error("commit_transaction", "", f"txn {txn_id}", e)
@@ -304,7 +324,8 @@ async def rollback_transaction(txn_id: str, ctx: Context = None) -> dict[str, An
         raise ToolFailure("缺少必要参数: txn_id")
     try:
         result = await _run_db(_end_transaction, txn_id, False)
-        audit_log("rollback_transaction", result.get("db_code", ""), "", status="ok", detail=txn_id)
+        audit_log("rollback_transaction", result.get("db_code", ""), "", status="ok", detail=txn_id,
+                  project_name=result.get("project_name", ""), workspace_dir=result.get("workspace_dir", ""))
         return _normalize_result(result)
     except ToolFailure as e:
         _audit_error("rollback_transaction", "", f"txn {txn_id}", e)
@@ -323,45 +344,61 @@ async def list_transactions(ctx: Context = None) -> dict[str, Any]:
     return _normalize_result(result)
 
 
-async def export_csv(sql: str, file_path: str, db_code: Optional[str] = None, timeout: Optional[int] = None, max_rows: Optional[int] = None, ctx: Context = None) -> dict[str, Any]:
+async def export_csv(sql: str, file_path: str, db_code: Optional[str] = None, timeout: Optional[int] = None, max_rows: Optional[int] = None, background: bool = False, ctx: Context = None) -> dict[str, Any]:
     """导出查询结果为 CSV 文件，适用于大结果集场景。只读查询，绕过常规 1000 行返回限制，以游标流式分批写入，支持大结果集（默认上限 500 万行，MCP_EXPORT_MAX_ROWS 可调）。参数：sql（只读查询）、file_path（输出 CSV 路径，目录不存在会自动创建；采用 utf-8-sig 编码，Excel 可直接打开）、timeout（可选，长查询超时秒数，不得超过硬顶 600 秒 MCP_QUERY_TIMEOUT_MAX）、max_rows（可选，只能将行数上限调小、不能调大；超过 MCP_EXPORT_MAX_ROWS 时夹回并在返回值的 warning 中说明）。返回 file_path / rows_exported / columns。"""
     if ctx is not None:
         await _discover_workspace_dir(ctx)
     if not sql or not file_path:
         raise ToolFailure("缺少必要参数: sql / file_path")
     resolved_db_code = db_code or ""
+    resolved = None
     try:
         resolved = await workspace._resolve_datasource(db_code)
         resolved_db_code = resolved["db_code"]
+        if background:
+            def work(cancel_event, progress_cb):
+                result = export_csv_impl(
+                    sql, file_path, resolved["ds"], resolved["db_code"],
+                    timeout=timeout, max_rows=max_rows, progress_cb=progress_cb,
+                    cancel_event=cancel_event,
+                )
+                _audit_ok("export_csv", resolved, sql,
+                          execution_time_ms=result.get("execution_time_ms"),
+                          rows=result.get("rows_exported"),
+                          detail=f"file={result.get('file_path')}")
+                return result
+            job_id = jobs.submit_job("export_csv", work)
+            return _normalize_result({"job_id": job_id, "status": "queued"})
         # report_progress：同 query，把 ctx 变成进度回调传进导出引擎
         loop = asyncio.get_running_loop()
         progress_cb = make_progress_reporter(loop, ctx.report_progress if ctx else None)
         result = await _run_db(export_csv_impl, sql, file_path, resolved["ds"],
                                resolved["db_code"], timeout=timeout, max_rows=max_rows,
                                progress_cb=progress_cb)
-        audit_log("export_csv", resolved["db_code"], sql, status="ok",
+        _audit_ok("export_csv", resolved, sql,
                   execution_time_ms=result.get("execution_time_ms"), rows=result.get("rows_exported"),
                   detail=f"file={result.get('file_path')}")
         return _normalize_result(result)
     except PermissionError as e:
         # 第二层拒绝：与第一层同类型直通（理由见 query 工具同位置说明）
-        _audit_error("export_csv", resolved_db_code, sql, e)
+        _audit_error("export_csv", resolved_db_code, sql, e, resolved=resolved)
         raise
     except ToolFailure as e:
-        _audit_error("export_csv", resolved_db_code, sql, e)
+        _audit_error("export_csv", resolved_db_code, sql, e, resolved=resolved)
         raise
     except Exception as e:
-        _audit_error("export_csv", resolved_db_code, sql, e)
+        _audit_error("export_csv", resolved_db_code, sql, e, resolved=resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
 
 
-async def import_csv(file_path: str, table_name: str, db_code: Optional[str] = None, truncate_first: bool = False, ctx: Context = None) -> dict[str, Any]:
+async def import_csv(file_path: str, table_name: str, db_code: Optional[str] = None, truncate_first: bool = False, background: bool = False, ctx: Context = None) -> dict[str, Any]:
     """导入 CSV 文件至目标表，适用于批量灌数场景。按 CSV 表头映射列名，以 executemany 分批插入（默认 500 行/批），全部成功才提交、任一失败整批回滚（保证原子性）。写操作会先弹出确认框（数据源配置中关闭「写操作需人工审核」的开发库除外）。参数：file_path（CSV 路径，首行为列名表头）、table_name（目标表，支持 db.table 跨库语法）、truncate_first（True 表示导入前先清空表，危险操作；清空走 DELETE FROM 而非 TRUNCATE，以保住"失败整批回滚"的原子性）。注意：CSV 表头列名必须与目标表字段名一致；CSV 中的空字符串按 NULL 写入目标列。"""
     if ctx is not None:
         await _discover_workspace_dir(ctx)
     if not file_path or not table_name:
         raise ToolFailure("缺少必要参数: file_path / table_name")
     resolved_db_code = db_code or ""
+    resolved = None
     try:
         resolved = await workspace._resolve_datasource(db_code)
         resolved_db_code = resolved["db_code"]
@@ -375,33 +412,47 @@ async def import_csv(file_path: str, table_name: str, db_code: Optional[str] = N
         if need_confirm and WRITE_ESTIMATE_MODE == "on" and WRITE_CONFIRM_MODE == "on":
             estimate = await _run_db(count_csv_rows, file_path)
         await _confirm_write_if_needed(ctx, confirm_sql, resolved["db_code"], resolved["ds"].get("db_type", ""), force_confirm=True, estimate=estimate, write_confirm=need_confirm)
+        if background:
+            def work(cancel_event, progress_cb):
+                result = import_csv_impl(
+                    file_path, table_name, resolved["ds"], resolved["db_code"],
+                    truncate_first=truncate_first, progress_cb=progress_cb,
+                    cancel_event=cancel_event,
+                )
+                _audit_ok("import_csv", resolved, f"import {file_path} -> {table_name}",
+                          execution_time_ms=result.get("execution_time_ms"),
+                          rows=result.get("rows_inserted"))
+                return result
+            job_id = jobs.submit_job("import_csv", work)
+            return _normalize_result({"job_id": job_id, "status": "queued"})
         result = await _run_db(import_csv_impl, file_path, table_name, resolved["ds"],
                                resolved["db_code"], truncate_first=truncate_first)
-        audit_log("import_csv", resolved["db_code"], f"import {file_path} -> {table_name}", status="ok",
+        _audit_ok("import_csv", resolved, f"import {file_path} -> {table_name}",
                   execution_time_ms=result.get("execution_time_ms"), rows=result.get("rows_inserted"))
         return _normalize_result(result)
     except ToolFailure as e:
         # 用户拒绝确认框就走这里。原实现裸 raise，CSV 没导入、审计里一条记录都没有——
         # 而"有人试图往表里灌一个 CSV 并被拦下"恰恰是最该留痕的事件
-        _audit_error("import_csv", resolved_db_code, f"import {file_path} -> {table_name}", e)
+        _audit_error("import_csv", resolved_db_code, f"import {file_path} -> {table_name}", e, resolved=resolved)
         raise
     except Exception as e:
-        _audit_error("import_csv", resolved_db_code, f"import {file_path} -> {table_name}", e)
+        _audit_error("import_csv", resolved_db_code, f"import {file_path} -> {table_name}", e, resolved=resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
 
 
-async def dump_database(db_code: str, file_path: str, include_data: bool = True, seed_only_tables: Optional[list] = None, exclude_patterns: Optional[list] = None, routines: bool = False, skip_confirm: bool = False, ctx: Context = None) -> dict[str, Any]:
-    """导出整个数据库的结构与（可选）数据为 .sql 文件，等价于对应厂商的原生 dump 工具。MySQL 数据源会调用本机 mysqldump；其它方言暂不支持，会在返回值中标明。参数：db_code（已注册的数据源编码）、file_path（输出 .sql 文件的绝对路径）、include_data（非种子表是否携带数据，默认 true；false 表示仅 seed_only_tables 中的表带数据，其余表仅导 DDL）、seed_only_tables（仅这些数据表带 INSERT，其余表只导 DDL；典型用法为标准代码表随版本发布；include_data=true 时它们本就包含在全库数据中，不会重复追加）、exclude_patterns（要排除的表名列表，整表排除、含结构）、routines（是否一并导出存储过程 / 函数 / 触发器 / 事件）、skip_confirm（跳过二次确认弹窗；仅当环境变量 MCP_DUMP_SKIP_CONFIRM=on 或该数据源关闭了「写操作需人工审核」时才生效，防止调用方自行绕过确认）。密码通过 MYSQL_PWD 环境变量传递给 mysqldump，不出现在进程命令行中。返回 file_path / size_bytes / table_count / duration_sec。"""
+async def dump_database(db_code: str, file_path: str, include_data: bool = True, seed_only_tables: Optional[list] = None, exclude_patterns: Optional[list] = None, routines: bool = False, skip_confirm: bool = False, background: bool = False, ctx: Context = None) -> dict[str, Any]:
+    """导出整个数据库的结构与（可选）数据为 .sql 文件，等价于对应厂商的原生 dump 工具。MySQL 调用 mysqldump；PostgreSQL/GaussDB 调用 pg_dump；达梦/Oracle 暂不支持。参数：db_code（已注册的数据源编码）、file_path（输出 .sql 文件的绝对路径）、include_data（非种子表是否携带数据，默认 true；false 表示仅 seed_only_tables 中的表带数据，其余表仅导 DDL）、seed_only_tables（仅这些数据表带 INSERT，其余表只导 DDL；典型用法为标准代码表随版本发布；include_data=true 时它们本就包含在全库数据中，不会重复追加）、exclude_patterns（要排除的表名列表，整表排除、含结构）、routines（MySQL 是否一并导出存储过程/事件/触发器；PostgreSQL/GaussDB 的完整导出默认包含函数和触发器）、skip_confirm（跳过二次确认弹窗；仅当环境变量 MCP_DUMP_SKIP_CONFIRM=on 或该数据源关闭了「写操作需人工审核」时才生效）。密码通过 MYSQL_PWD / PGPASSWORD 环境变量传递，不出现在进程命令行中。返回 file_path / size_bytes / table_count / duration_sec。"""
     if ctx is not None:
         await _discover_workspace_dir(ctx)
     if not db_code or not file_path:
         raise ToolFailure("缺少必要参数: db_code / file_path")
     dump_sql = f"dump -> {file_path}"
+    resolved = None
     try:
         resolved = await workspace._resolve_datasource(db_code)
         # 方言预检必须在弹确认框之前：让用户批准一个必然跑不了的操作属于确认疲劳。
         # 原先检查长在 dump_module.dump_database 内部，用户点完"接受执行"、
-        # 输出目录也已建出来，才被告知"仅支持 MySQL"。
+        # 输出目录也已建出来，才被告知"方言不支持"。
         dump_module.ensure_supported_dialect(
             resolved["ds"].get("db_type", "").lower().strip())
         # 服务端写确认（物理拦截）——导出涉及磁盘 IO + 凭证消费，强制确认。
@@ -411,15 +462,35 @@ async def dump_database(db_code: str, file_path: str, include_data: bool = True,
         # 与 execute/import_csv 同一口径，开发库导出一把梭。
         need_confirm = bool(resolved["ds"].get("write_confirm", 1))
         skip = (skip_confirm and os.environ.get("MCP_DUMP_SKIP_CONFIRM", "").strip().lower() == "on") or not need_confirm
+        dump_type = resolved["ds"].get("db_type", "").lower().strip()
+        dump_cli = "mysqldump" if dump_type == "mysql" else "pg_dump"
         if not skip:
-            confirm_sql = (f"mysqldump {resolved['db_code']} → {file_path}\n"
+            confirm_sql = (f"{dump_cli} {resolved['db_code']} → {file_path}\n"
                            f"include_data={include_data}, seed_only_tables={seed_only_tables}, "
                            f"routines={routines}")
             await _confirm_write_if_needed(ctx, confirm_sql, resolved["db_code"],
                                             resolved["ds"].get("db_type", ""), force_confirm=True)
 
         fp = Path(file_path).expanduser()
-        # mysqldump 是子进程长任务（timeout 600s），不占连接池，故不过闸门
+        if background:
+            def work(cancel_event, progress_cb):
+                summary = dump_module.dump_database(
+                    db_code=resolved["db_code"], file_path=fp,
+                    include_data=include_data,
+                    seed_only_tables=seed_only_tables,
+                    exclude_patterns=exclude_patterns,
+                    routines=routines,
+                    cancel_event=cancel_event,
+                    progress_cb=progress_cb,
+                )
+                _audit_ok("dump_database", resolved, dump_sql,
+                          execution_time_ms=int(summary.get("duration_sec", 0) * 1000),
+                          rows=summary.get("table_count"),
+                          detail=f"file={summary.get('file_path')};bytes={summary.get('size_bytes')}")
+                return summary
+            job_id = jobs.submit_job("dump_database", work)
+            return _normalize_result({"job_id": job_id, "status": "queued"})
+        # dump CLI 是子进程长任务（timeout 600s），不占连接池，故不过闸门
         summary = await asyncio.to_thread(
             dump_module.dump_database,
             db_code=resolved["db_code"], file_path=fp,
@@ -428,7 +499,7 @@ async def dump_database(db_code: str, file_path: str, include_data: bool = True,
             exclude_patterns=exclude_patterns,
             routines=routines,
         )
-        audit_log("dump_database", resolved["db_code"], dump_sql, status="ok",
+        _audit_ok("dump_database", resolved, dump_sql,
                   execution_time_ms=int(summary.get("duration_sec", 0) * 1000),
                   rows=summary.get("table_count"),
                   detail=f"file={summary.get('file_path')};bytes={summary.get('size_bytes')}")
@@ -436,108 +507,34 @@ async def dump_database(db_code: str, file_path: str, include_data: bool = True,
     except ToolFailure as e:
         # 用户拒绝整库导出就走这里。原实现裸 raise，审计里一条记录都没有——
         # 而"有人试图导全库并动用凭据、被拦下"恰恰是最该留痕的一类事件
-        _audit_error("dump_database", db_code or "", dump_sql, e)
+        _audit_error("dump_database", db_code or "", dump_sql, e, resolved=resolved)
         raise
     except dump_module.UnsupportedDialectError as e:
-        _audit_error("dump_database", db_code or "", dump_sql, e)
+        _audit_error("dump_database", db_code or "", dump_sql, e, resolved=resolved)
         raise ToolFailure(str(e))
     except dump_module.CliMissingError as e:
-        _audit_error("dump_database", db_code or "", dump_sql, e)
+        _audit_error("dump_database", db_code or "", dump_sql, e, resolved=resolved)
         raise ToolFailure(str(e))
     except dump_module.CredentialLookupError as e:
-        _audit_error("dump_database", db_code or "", dump_sql, e)
+        _audit_error("dump_database", db_code or "", dump_sql, e, resolved=resolved)
         raise ToolFailure(str(e))
     except dump_module.DumpError as e:
-        _audit_error("dump_database", db_code or "", dump_sql, e)
+        _audit_error("dump_database", db_code or "", dump_sql, e, resolved=resolved)
         raise ToolFailure(str(e))
     except Exception as e:
-        _audit_error("dump_database", db_code or "", dump_sql, e)
+        _audit_error("dump_database", db_code or "", dump_sql, e, resolved=resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
 
 
-async def query_audit_log(limit: int = 20, tool: Optional[str] = None, db_code: Optional[str] = None, days: Optional[int] = None, ctx: Context = None) -> dict[str, Any]:
-    """查询审计日志。每条 SQL 操作（query / execute / 事务 / 导入导出）均按天落盘为 JSON 行，本工具按倒序返回最近的记录，用于追溯"到底执行了什么"。参数：limit（返回条数，默认 20）、tool（按工具名过滤，如 execute）、db_code（按数据源过滤）、days（扫描最近几天的日志文件，默认取环境变量 MCP_AUDIT_LOG_SCAN_DAYS=30；传 0 表示不限天数、扫描全部文件）。"""
+async def query_audit_log(limit: int = 20, tool: Optional[str] = None, db_code: Optional[str] = None, days: Optional[int] = None, project_name: Optional[str] = None, workspace_dir: Optional[str] = None, ctx: Context = None) -> dict[str, Any]:
+    """查询审计日志。每条 SQL 操作（query / execute / 事务 / 导入导出）均按天落盘为 JSON 行，本工具按倒序返回最近的记录，用于追溯"到底执行了什么"。参数：limit（返回条数，默认 20）、tool（按工具名过滤，如 execute）、db_code（按数据源过滤）、project_name（按项目名称过滤）、workspace_dir（按工作空间过滤）、days（扫描最近几天的日志文件，默认取环境变量 MCP_AUDIT_LOG_SCAN_DAYS=30；传 0 表示不限天数、扫描全部文件）。"""
     if ctx is not None:
         await _discover_workspace_dir(ctx)
     # 审计日志是本地文件读取，不占数据库连接，直接卸载不过闸门
-    if not AUDIT_ENABLED:
-        return {"entries": [], "message": "审计日志已关闭（MCP_AUDIT_LOG_DIR=off）"}
     try:
-        return await asyncio.to_thread(_read_audit_entries, limit, tool, db_code, days)
+        return await asyncio.to_thread(read_audit_entries, limit, tool, db_code, days, project_name, workspace_dir)
     except Exception as e:
         raise ToolFailure(f"{type(e).__name__}: {e}")
-
-
-# 审计文件名：audit-YYYYMMDD.jsonl。用文件名里的日期而非 mtime 判定新旧——
-# mtime 会因拷贝/同步工具而失真，文件名是写入时生成的，可信。
-_AUDIT_FILE_RE = re.compile(r"^audit-(\d{8})\.jsonl$")
-
-
-def _audit_file_day(fp: Path) -> Optional[str]:
-    """从审计文件名取 YYYYMMDD；不符合命名的返回 None。"""
-    m = _AUDIT_FILE_RE.match(fp.name)
-    return m.group(1) if m else None
-
-
-def _read_audit_entries(limit: int, tool: Optional[str], db_code: Optional[str],
-                        days: Optional[int]) -> dict:
-    """读取审计日志（同步，由 asyncio.to_thread 调用）。
-
-    days 为 None 时用配置的 AUDIT_SCAN_DAYS；为 0 时扫描全部文件。
-    原实现硬编码只取最近 3 个文件，超过 3 天的记录用本工具永远查不到。
-    """
-    audit_dir = Path(AUDIT_LOG_DIR)
-    scan_days = AUDIT_SCAN_DAYS if days is None else days
-    files = sorted(audit_dir.glob("audit-*.jsonl"), reverse=True)
-    if scan_days and scan_days > 0:
-        cutoff = (date.today() - timedelta(days=scan_days)).strftime("%Y%m%d")
-        files = [f for f in files if (_audit_file_day(f) or "99999999") >= cutoff]
-
-    entries = []
-    for fp in files:
-        try:
-            with open(fp, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        e = json.loads(line)
-                    except Exception:
-                        continue
-                    if tool and e.get("tool") != tool:
-                        continue
-                    if db_code and e.get("db_code") != db_code:
-                        continue
-                    entries.append(e)
-        except Exception:
-            continue
-    entries.sort(key=lambda e: e.get("ts", ""), reverse=True)
-    return {"entries": entries[:limit], "total_scanned": len(entries),
-            "files_scanned": len(files), "scan_days": scan_days,
-            "audit_dir": str(audit_dir.resolve())}
-
-
-def cleanup_old_audit_logs(retain_days: int) -> list:
-    """删除超过保留天数的审计日志文件，返回被删文件名。MCP 启动时调用一次。
-
-    retain_days <= 0 或审计关闭时直接返回空列表（默认永久保留）。
-    """
-    if retain_days <= 0 or not AUDIT_ENABLED:
-        return []
-    audit_dir = Path(AUDIT_LOG_DIR)
-    cutoff = (date.today() - timedelta(days=retain_days)).strftime("%Y%m%d")
-    removed = []
-    for fp in sorted(audit_dir.glob("audit-*.jsonl")):
-        day = _audit_file_day(fp)
-        if day and day < cutoff:
-            try:
-                fp.unlink()
-                removed.append(fp.name)
-                logger.info(f"删除过期审计日志: {fp.name}（早于 {cutoff}）")
-            except OSError as e:
-                logger.warning(f"删除过期审计日志失败 {fp.name}: {e}")
-    return removed
 
 
 async def list_datasources(ctx: Context = None) -> dict[str, Any]:
@@ -552,6 +549,8 @@ async def list_datasources(ctx: Context = None) -> dict[str, Any]:
             continue
         items.append({
             "db_code": code,
+            "project_name": info.get("project_name", ""),
+            "workspace_dir": info.get("workspace_dir", ""),
             "db_type": info.get("db_type"),
             "is_default": info.get("is_default", 0) == 1,
             "is_default_mark": "✓" if info.get("is_default", 0) == 1 else "",
@@ -584,6 +583,7 @@ async def search_tables(keyword: str, db_code: Optional[str] = None, limit: int 
     if not keyword:
         raise ToolFailure("缺少必要参数: keyword")
     resolved_db_code = db_code or ""
+    resolved = None
     try:
         resolved = await workspace._resolve_datasource(db_code)
         resolved_db_code = resolved["db_code"]
@@ -591,10 +591,10 @@ async def search_tables(keyword: str, db_code: Optional[str] = None, limit: int 
                                     resolved["db_code"], limit)
         return _normalize_result(result_data)
     except ToolFailure as e:
-        _audit_error("search_tables", resolved_db_code, f"search {keyword}", e)
+        _audit_error("search_tables", resolved_db_code, f"search {keyword}", e, resolved=resolved)
         raise
     except Exception as e:
-        _audit_error("search_tables", resolved_db_code, f"search {keyword}", e)
+        _audit_error("search_tables", resolved_db_code, f"search {keyword}", e, resolved=resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
 
 
@@ -605,6 +605,7 @@ async def get_schema_info(table_name: str, db_code: Optional[str] = None, ctx: C
     if not table_name:
         raise ToolFailure("缺少必要参数: table_name")
     resolved_db_code = db_code or ""
+    resolved = None
     try:
         resolved = await workspace._resolve_datasource(db_code)
         resolved_db_code = resolved["db_code"]
@@ -618,10 +619,10 @@ async def get_schema_info(table_name: str, db_code: Optional[str] = None, ctx: C
             }
         return _normalize_result(result_data)
     except ToolFailure as e:
-        _audit_error("get_schema_info", resolved_db_code, f"schema {table_name}", e)
+        _audit_error("get_schema_info", resolved_db_code, f"schema {table_name}", e, resolved=resolved)
         raise
     except Exception as e:
-        _audit_error("get_schema_info", resolved_db_code, f"schema {table_name}", e)
+        _audit_error("get_schema_info", resolved_db_code, f"schema {table_name}", e, resolved=resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
 
 
@@ -635,6 +636,7 @@ async def explain_query(sql: str, db_code: Optional[str] = None, analyze: bool =
     # 放行面必须与 query 完全一致，不能因为套了层 EXPLAIN 就放宽
     validate_read_only_sql(sql)
     resolved_db_code = db_code or ""
+    resolved = None
     try:
         resolved = await workspace._resolve_datasource(db_code)
         resolved_db_code = resolved["db_code"]
@@ -649,19 +651,19 @@ async def explain_query(sql: str, db_code: Optional[str] = None, analyze: bool =
             # 已真实执行该 SELECT"），覆盖掉等于把安全相关信息弄丢
             merge_note(result_data, readonly_field(
                 resolved["ds"].get("db_type", ""), False, exempt_reason="explain"))
-        audit_log("explain_query", resolved["db_code"], sql, status="ok",
+        _audit_ok("explain_query", resolved, sql,
                   execution_time_ms=result_data.get("execution_time_ms"),
                   detail=f"mode={result_data.get('mode')};verdict={result_data.get('verdict')}")
         return _normalize_result(result_data)
     except PermissionError as e:
         # 第二层拒绝：与第一层同类型直通（理由见 query 工具同位置说明）
-        _audit_error("explain_query", resolved_db_code, sql, e)
+        _audit_error("explain_query", resolved_db_code, sql, e, resolved=resolved)
         raise
     except ToolFailure as e:
-        _audit_error("explain_query", resolved_db_code, sql, e)
+        _audit_error("explain_query", resolved_db_code, sql, e, resolved=resolved)
         raise
     except Exception as e:
-        _audit_error("explain_query", resolved_db_code, sql, e)
+        _audit_error("explain_query", resolved_db_code, sql, e, resolved=resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
 
 
@@ -670,20 +672,21 @@ async def slow_queries(db_code: Optional[str] = None, limit: int = 20, include_r
     if ctx is not None:
         await _discover_workspace_dir(ctx)
     resolved_db_code = db_code or ""
+    resolved = None
     try:
         resolved = await workspace._resolve_datasource(db_code)
         resolved_db_code = resolved["db_code"]
         result_data = await _run_db(slow_queries_impl, resolved["ds"],
                                     resolved["db_code"], limit, include_running)
-        audit_log("slow_queries", resolved["db_code"], f"slow_queries(limit={limit})",
-                  status="ok", rows=result_data.get("entry_count"),
+        _audit_ok("slow_queries", resolved, f"slow_queries(limit={limit})",
+                  rows=result_data.get("entry_count"),
                   detail=f"source={result_data.get('source')}")
         return _normalize_result(result_data)
     except ToolFailure as e:
-        _audit_error("slow_queries", resolved_db_code, "slow_queries", e)
+        _audit_error("slow_queries", resolved_db_code, "slow_queries", e, resolved=resolved)
         raise
     except Exception as e:
-        _audit_error("slow_queries", resolved_db_code, "slow_queries", e)
+        _audit_error("slow_queries", resolved_db_code, "slow_queries", e, resolved=resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
 
 
@@ -692,20 +695,61 @@ async def db_health(db_code: Optional[str] = None, ctx: Context = None) -> dict[
     if ctx is not None:
         await _discover_workspace_dir(ctx)
     resolved_db_code = db_code or ""
+    resolved = None
     try:
         resolved = await workspace._resolve_datasource(db_code)
         resolved_db_code = resolved["db_code"]
         result_data = await _run_db(db_health_impl, resolved["ds"], resolved["db_code"])
-        audit_log("db_health", resolved["db_code"], "db_health", status="ok",
+        _audit_ok("db_health", resolved, "db_health",
                   detail=(f"redundant={len(result_data.get('redundant_indexes', []))};"
                           f"unused={len(result_data.get('unused_indexes', []))}"))
         return _normalize_result(result_data)
     except ToolFailure as e:
-        _audit_error("db_health", resolved_db_code, "db_health", e)
+        _audit_error("db_health", resolved_db_code, "db_health", e, resolved=resolved)
         raise
     except Exception as e:
-        _audit_error("db_health", resolved_db_code, "db_health", e)
+        _audit_error("db_health", resolved_db_code, "db_health", e, resolved=resolved)
         raise ToolFailure(f"{type(e).__name__}: {e}")
+
+
+async def list_active_queries(ctx: Context = None) -> dict[str, Any]:
+    """列出当前进程中正在执行的只读查询，供 cancel_query 使用。"""
+    return _normalize_result({"queries": query_registry.list_active_queries()})
+
+
+async def cancel_query(query_id: str, ctx: Context = None) -> dict[str, Any]:
+    """取消指定 query_id 的只读查询。MySQL/PostgreSQL/GaussDB 走服务端取消；达梦暂不支持。"""
+    if not query_id:
+        raise ToolFailure("缺少必要参数: query_id")
+    result = await asyncio.to_thread(query_registry.cancel_query, query_id)
+    if not result.get("cancelled"):
+        raise ToolFailure(result.get("message", "查询取消失败"))
+    return _normalize_result(result)
+
+
+async def get_job_status(job_id: str, ctx: Context = None) -> dict[str, Any]:
+    """查询后台 Job 的状态、进度和结果。Job 由 export_csv/import_csv/dump_database 的 background=true 创建。"""
+    if not job_id:
+        raise ToolFailure("缺少必要参数: job_id")
+    item = jobs.get_job(job_id)
+    if item is None:
+        raise ToolFailure(f"Job 不存在: {job_id}")
+    return _normalize_result(item)
+
+
+async def list_jobs(ctx: Context = None) -> dict[str, Any]:
+    """列出当前进程中的后台 Job，按创建时间倒序。"""
+    return _normalize_result({"jobs": jobs.list_jobs()})
+
+
+async def cancel_job(job_id: str, ctx: Context = None) -> dict[str, Any]:
+    """取消正在运行或排队的后台 Job。已完成、失败或已取消的 Job 不能重复取消。"""
+    if not job_id:
+        raise ToolFailure("缺少必要参数: job_id")
+    cancelled = jobs.cancel_job(job_id)
+    if not cancelled:
+        raise ToolFailure(f"Job 不存在或当前状态不可取消: {job_id}")
+    return _normalize_result({"job_id": job_id, "cancelling": True})
 
 
 # ------------------------------------------------------------------------------

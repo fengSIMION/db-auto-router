@@ -74,8 +74,8 @@ if errorlevel 1 (
   exit /b 1
 )
 
-rem 2) Start the GUI after its environment is ready
-start "" "%PYW%" tools\manage_datasources_gui.py
+rem 2) Start the Web UI desktop shell after its environment is ready
+start "" "%PYW%" tools\webui_app.py --desktop
 
 rem 3) then refresh the desktop shortcut: hidden window, output swallowed,
 rem    failure only hints - never blocks the GUI that is already running.

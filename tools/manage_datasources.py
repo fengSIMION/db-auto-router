@@ -34,6 +34,7 @@ os.environ.setdefault("MCP_CONFIG_MODE", "sqlite")
 
 from db_auto_router.config import CFG_MODE, SQLITE_DB_PATH  # noqa: E402
 from db_auto_router.datasources import upgrade_sqlite_config_schema  # noqa: E402
+from db_auto_router.secrets_store import protect_secret  # noqa: E402
 
 if CFG_MODE != "sqlite":
     print("⚠️ 当前 .env 为 mysql 模式，本工具只维护 SQLite 配置库。")
@@ -163,7 +164,7 @@ def cmd_add():
             "INSERT INTO mcp_datasource_config "
             "(dir_path, db_name, db_code, db_type, conn_url, db_user, db_password, db_schema, is_default, write_confirm) "
             "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (dir_path, db_name, db_code, db_type, conn_url, db_user, db_password, db_schema, is_def, write_confirm))
+            (dir_path, db_name, db_code, db_type, conn_url, db_user, protect_secret(db_password), db_schema, is_def, write_confirm))
         conn.commit()
         print(f"✅ 已添加: {db_code} ({db_type} @ {conn_url})" +
               ("，任意工作空间兜底" if dir_path in ("*", "") else f"，工作空间 {dir_path}"))
@@ -191,7 +192,7 @@ def cmd_set_pwd(db_code):
         return
     conn = _connect()
     cur = conn.execute("UPDATE mcp_datasource_config SET db_password=? WHERE db_code=?",
-                       (new_pwd, db_code))
+                       (protect_secret(new_pwd), db_code))
     conn.commit()
     n = cur.rowcount
     conn.close()
@@ -224,8 +225,8 @@ def cmd_template():
     conn.execute(
         "INSERT OR IGNORE INTO mcp_datasource_config "
         "(dir_path, db_name, db_code, db_type, conn_url, db_user, db_password, db_schema, is_default, write_confirm) "
-        "VALUES ('*', '示例数据源', 'mydb', 'mysql', '127.0.0.1:3306', 'root', '改成你的密码', '', ?, 1)",
-        (is_def,))
+        "VALUES ('*', '示例数据源', 'mydb', 'mysql', '127.0.0.1:3306', 'root', ?, '', ?, 1)",
+        (protect_secret("改成你的密码"), is_def))
     conn.commit()
     conn.close()
     print("✅ 已插入兜底示例行（db_code=mydb，占位密码）。")

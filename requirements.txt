@@ -26,3 +26,14 @@ sqlglot>=30,<31
 # ---- 可选 ----
 # tkinter 已随 Python 标准库分发，无需安装；但某些精简版 Python 发行版可能阉割，
 # 缺了它写操作确认弹窗会自动降级为 MCP 终端确认（elicitation），不影响功能。
+
+# ---- 数据源管理 Web UI / 桌面壳 ----
+fastapi>=0.135,<1
+starlette>=0.49.1,<1
+uvicorn>=0.30,<1
+pywebview>=5,<6
+
+# ---- 打包为单文件 EXE（仅构建时需要）----
+# pyinstaller>=6,<7
+# 完整分发还需安装四种业务驱动：
+# python -m pip install mysql-connector-python dmPython psycopg2-binary oracledb

@@ -57,7 +57,7 @@ def test_grid_color_is_darker_than_every_row_background():
     项目，组内不再深浅），所以线必须真的可见。
     """
     line = GUI._GRID_COLOR
-    for bg in list(GUI.App.DIR_COLORS) + ["#FFFFFF"]:
+    for bg in (GUI.THEME["surface"], GUI.THEME["zebra"]):
         ratio = _contrast(line, bg)
         assert ratio >= 1.8, (
             f"格栅线 {line} 压在 {bg} 上只有 {ratio:.2f}:1，行边界会看不见")
@@ -84,7 +84,7 @@ def grid_style(tk_root):
         style.theme_use("clam")
     except Exception:                           # pragma: no cover
         pytest.skip("clam 主题不可用")
-    style.configure("Treeview", rowheight=32, font=("Microsoft YaHei UI", 10),
+    style.configure("Treeview", rowheight=GUI.MAIN_ROW_HEIGHT, font=("Microsoft YaHei UI", 10),
                     background="#FFFFFF", fieldbackground="#FFFFFF")
     images = GUI._install_grid_style(style, tk_root)
     return style, images
@@ -104,6 +104,12 @@ def test_item_layout_has_both_line_elements(grid_style):
     # 原有元素一个不能少——少一个文字/箭头就没了
     for keep in ("Treeitem.padding", "Treeitem.indicator", "Treeitem.text"):
         assert keep in names, f"item layout 丢了 {keep}: {names}"
+
+
+def test_item_layout_keeps_image_element_for_project_color_bar(grid_style):
+    style, _images = grid_style
+    names = _flatten(style.layout(GUI._GRID_STYLE + ".Item"))
+    assert "Treeitem.image" in names, f"item layout 丢了项目色条图像元素: {names}"
 
 
 def test_lines_are_drawn_below_the_text(grid_style):
@@ -126,7 +132,7 @@ def test_heading_layout_also_has_the_vertical_line(grid_style):
 def test_derived_style_keeps_inheriting_treeview_options(grid_style):
     """派生样式只改 layout：行高/字体仍继承 "Treeview"，不能为格栅改了观感。"""
     style, _images = grid_style
-    assert style.lookup(GUI._GRID_STYLE, "rowheight") == 32
+    assert style.lookup(GUI._GRID_STYLE, "rowheight") == GUI.MAIN_ROW_HEIGHT
     assert "Microsoft YaHei UI" in str(style.lookup(GUI._GRID_STYLE, "font"))
 
 

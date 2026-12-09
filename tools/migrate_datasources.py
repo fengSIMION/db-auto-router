@@ -39,6 +39,8 @@ except ImportError:
 os.environ.setdefault("MCP_CONFIG_MODE", "sqlite")
 from db_auto_router.config import SQLITE_DB_PATH  # noqa: E402
 from db_auto_router.datasources import upgrade_sqlite_config_schema  # noqa: E402
+from db_auto_router.drivers import connect_mysql  # noqa: E402
+from db_auto_router.secrets_store import protect_secret, unprotect_secret  # noqa: E402
 
 SQLITE_PATH = SQLITE_DB_PATH
 
@@ -70,7 +72,8 @@ CREATE TABLE IF NOT EXISTS mcp_datasource_config (
 def mysql_config_conn():
     """连接 .env 指向的 MySQL 配置库"""
     try:
-        import mysql.connector
+        from db_auto_router.drivers import get_driver
+        get_driver("mysql")
     except ImportError:
         print("❌ 缺少驱动: pip install mysql-connector-python")
         sys.exit(1)
@@ -81,7 +84,7 @@ def mysql_config_conn():
     if missing:
         print(f"❌ .env 缺少配置项: {', '.join(missing)}")
         sys.exit(1)
-    return mysql.connector.connect(
+    return connect_mysql(
         host=cfg["MCP_CONFIG_HOST"], port=int(cfg["MCP_CONFIG_PORT"]),
         user=cfg["MCP_CONFIG_USER"], password=cfg["MCP_CONFIG_PASSWORD"],
         database=cfg["MCP_CONFIG_DATABASE"], charset="utf8mb4",
@@ -167,13 +170,20 @@ def main():
     if bak:
         print(f"\n已备份现有配置库 → {bak}")
 
+    password_index = fields.index("db_password")
+    migrated_rows = []
+    for row in rows:
+        values = list(row)
+        values[password_index] = protect_secret(unprotect_secret(values[password_index]))
+        migrated_rows.append(tuple(values))
+
     conn = sqlite3.connect(SQLITE_PATH)
     try:
         conn.execute(SQLITE_SCHEMA)
         upgrade_sqlite_config_schema(conn)   # 老文件补 db_schema / write_confirm 列
         cur = conn.executemany(
             f"INSERT OR REPLACE INTO mcp_datasource_config ({', '.join(fields)})"
-            f" VALUES ({', '.join('?' * len(fields))})", rows)
+            f" VALUES ({', '.join('?' * len(fields))})", migrated_rows)
         conn.commit()
         written = cur.rowcount if cur.rowcount >= 0 else len(rows)
     except sqlite3.Error as e:

@@ -1,24 +1,19 @@
-import builtins
 import subprocess
 import sys
-import types
 
 import pytest
 
 sys.path.insert(0, "tools")
 
 import manage_datasources_gui as GUI
+from db_auto_router import console
 
 
 def test_test_conn_raises_missing_driver_with_package(monkeypatch):
-    real_import = builtins.__import__
+    def missing_driver(**_kwargs):
+        raise ImportError("driver not installed")
 
-    def fake_import(name, *args, **kwargs):
-        if name == "mysql.connector":
-            raise ImportError("driver not installed")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
+    monkeypatch.setattr("db_auto_router.drivers.connect_mysql", missing_driver)
 
     with pytest.raises(GUI.MissingDriverError) as exc_info:
         GUI.test_conn("mysql", "127.0.0.1:3306", "user", "pwd", "demo")
@@ -31,11 +26,7 @@ def test_test_conn_keeps_non_import_failures_as_result(monkeypatch):
     def fail_connect(**_kwargs):
         raise RuntimeError("connection refused")
 
-    fake_connector = types.SimpleNamespace(connect=fail_connect)
-    monkeypatch.setitem(sys.modules, "mysql.connector", fake_connector)
-    fake_mysql = types.ModuleType("mysql")
-    fake_mysql.connector = fake_connector
-    monkeypatch.setitem(sys.modules, "mysql", fake_mysql)
+    monkeypatch.setattr("db_auto_router.drivers.connect_mysql", fail_connect)
 
     ok, message = GUI.test_conn("mysql", "127.0.0.1:3306", "user", "pwd", "demo")
 
@@ -48,9 +39,9 @@ def test_pip_python_uses_sibling_python_exe(monkeypatch, tmp_path):
     python_exe = tmp_path / "python.exe"
     pythonw.write_bytes(b"")
     python_exe.write_bytes(b"")
-    monkeypatch.setattr(GUI.sys, "executable", str(pythonw))
+    monkeypatch.setattr(console.sys, "executable", str(pythonw))
 
-    assert GUI._pip_python_executable() == str(python_exe)
+    assert console._pip_python_executable() == str(python_exe)
 
 
 def test_install_driver_uses_expected_command(monkeypatch):
@@ -61,8 +52,8 @@ def test_install_driver_uses_expected_command(monkeypatch):
         captured["kwargs"] = kwargs
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
-    monkeypatch.setattr(GUI, "_pip_python_executable", lambda: "C:/Python/python.exe")
-    monkeypatch.setattr(GUI.subprocess, "run", fake_run)
+    monkeypatch.setattr(console, "_pip_python_executable", lambda: "C:/Python/python.exe")
+    monkeypatch.setattr(console.subprocess, "run", fake_run)
 
     result = GUI.install_driver("mysql-connector-python")
 
@@ -91,8 +82,8 @@ def test_install_driver_reports_failure(monkeypatch):
     def fake_run(cmd, **_kwargs):
         return subprocess.CompletedProcess(cmd, 1, stdout="stdout", stderr="stderr")
 
-    monkeypatch.setattr(GUI, "_pip_python_executable", lambda: "python")
-    monkeypatch.setattr(GUI.subprocess, "run", fake_run)
+    monkeypatch.setattr(console, "_pip_python_executable", lambda: "python")
+    monkeypatch.setattr(console.subprocess, "run", fake_run)
 
     result = GUI.install_driver("mysql-connector-python")
 
@@ -107,8 +98,8 @@ def test_install_driver_reports_timeout(monkeypatch):
             cmd, 300, output=b"partial stdout", stderr=b"timeout stderr"
         )
 
-    monkeypatch.setattr(GUI, "_pip_python_executable", lambda: "python")
-    monkeypatch.setattr(GUI.subprocess, "run", fake_run)
+    monkeypatch.setattr(console, "_pip_python_executable", lambda: "python")
+    monkeypatch.setattr(console.subprocess, "run", fake_run)
 
     result = GUI.install_driver("mysql-connector-python")
 

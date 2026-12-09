@@ -19,7 +19,7 @@
 --                   gaussdb  同 postgres          如 host=10.0.0.1 port=15432 dbname=mydb
 --                   oracle   主机:端口/服务名      如 10.0.0.1:1521/orcl（也支持 TNS 别名）
 --   db_user     : 用户名
---   db_password : 密码（明文，本文件仅自用，勿外传）
+--   db_password : 密码（DataPilot 在 Windows 上使用 DPAPI 加密存储；直接编辑时填明文即可）
 --   is_default  : 1 = 默认数据源（该目录下不指定 db_code 时用它），0 = 否
 --   write_confirm : 写操作是否需人工审核（v4.6）。1 = 需审核（默认，弹确认窗）；
 --                   0 = 免审核——该数据源的 execute/import_csv/dump_database 全部
