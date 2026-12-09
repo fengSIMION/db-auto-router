@@ -26,9 +26,6 @@ dist/
 # IDE 本机配置
 .idea/
 
-# 本机环境变量（含配置库密码，禁止入库）
-.env
-
 # 打包依赖的原厂客户端二进制（体积大，不随仓库分发；获取方式见 packaging/vendor/*/README.txt）
 packaging/vendor/**/*.exe
 packaging/vendor/**/*.dll

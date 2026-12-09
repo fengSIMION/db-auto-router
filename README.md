@@ -67,7 +67,7 @@
 
 配置存放在 SQLite 文件或独立 MySQL 配置库中（`.env` 一键切换）。外部工具修改配置后，MCP 通过文件 mtime 或配置版本号在秒级自动感知，无需重启。
 
-> 仓库提供 [`.env.example`](.env.example) 配置模板，包含全部配置项与逐项说明。首次使用：复制为 `.env` 后按需修改（MySQL 模式需填写配置库连接信息）。`.env` 含本机密码，不纳入版本管理。
+> 仓库自带 [`.env`](.env)，包含全部配置项与逐项说明。克隆后按需修改即可（MySQL 模式需将 `MCP_CONFIG_PASSWORD` 改为你的配置库密码）。
 
 ## 设计原则
 
@@ -469,8 +469,7 @@ Windows 下，DataPilot 使用 DPAPI 加密保存数据源密码：
 ```
 db-auto-router/
 ├── db_mcp_router.py             # MCP 启动入口（.claude.json 引用此文件）
-├── .env                         # 全部配置（模式切换 / 连接 / 各项开关与阈值）
-├── .env.example                 # 配置模板（复制为 .env 后使用，含逐项说明）
+├── .env                         # 全部配置（模式切换 / 连接 / 各项开关与阈值），克隆后按需修改
 ├── requirements.txt             # 依赖清单
 ├── start_datasource_manager.bat # 双击启动 DataPilot Web UI 桌面控制台
 ├── db_auto_router/              # MCP 核心包（server / tools / 连接池 / SQL 守卫 / 事务 / 导出导入…）
