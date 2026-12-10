@@ -56,3 +56,27 @@ def test_single_instance_module_is_importable_off_windows(monkeypatch):
     finally:
         monkeypatch.undo()
         importlib.reload(windows_single_instance)
+
+
+def test_get_driver_dm_on_macos_explains_unsupported_platform(monkeypatch):
+    from db_auto_router import drivers
+
+    real_import_module = drivers.importlib.import_module
+
+    def fake_import_module(name):
+        if name == "dmPython":
+            raise ImportError("No module named 'dmPython'")
+        return real_import_module(name)
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(drivers.importlib, "import_module", fake_import_module)
+    drivers._cache.pop("dmPython", None)
+    try:
+        with pytest.raises(ImportError) as excinfo:
+            drivers.get_driver("dm")
+    finally:
+        drivers._cache.pop("dmPython", None)
+
+    message = str(excinfo.value)
+    assert "macOS 暂不支持达梦" in message
+    assert "pip install" not in message

@@ -15,6 +15,7 @@
 
 __author__ = "fengkeju"
 import importlib
+import sys
 import threading
 
 from .logcfg import logger
@@ -71,6 +72,12 @@ def get_driver(db_type: str):
                 ):
                     importlib.import_module(f"mysql.connector.plugins.{plugin}")
         except Exception as e:
+            # 达梦官方未提供 macOS 驱动：给出平台结论，不再提示无法执行的 pip install
+            if typ == "dm" and sys.platform == "darwin":
+                raise ImportError(
+                    "macOS 暂不支持达梦数据库（达梦官方未提供 macOS 驱动）。"
+                    "请在 Windows 版 DataPilot 中使用达梦数据源。"
+                ) from e
             # 除 ImportError 外，驱动自身初始化也可能抛别的异常，统一归一
             raise ImportError(
                 f"{typ} 方言需要驱动 {mod_name}，加载失败: {type(e).__name__}: {e}。"
