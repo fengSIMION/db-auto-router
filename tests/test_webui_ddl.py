@@ -180,3 +180,64 @@ def test_ddl_tab_is_first_and_copy_writes_clipboard():
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_browse_preview_diagnoses_undecodable_column(tmp_path, monkeypatch):
+    from db_auto_router import configbackend
+    from db_auto_router import console as console_mod
+    from db_auto_router import introspection
+
+    monkeypatch.setattr(configbackend.cfg, "SQLITE_DB_PATH", str(tmp_path / "datasources.db"))
+    backend = configbackend.SqliteBackend()
+    client = TestClient(build_app(backend=backend, token="t"))
+    headers = {"X-Auth-Token": "t"}
+    client.post("/api/datasources", headers=headers, json={
+        "dir": "*", "name": "Demo", "code": "demo_db", "type": "dm",
+        "url": "127.0.0.1:5236", "user": "SYSDBA", "pwd": "x", "schema": "",
+        "default": 1, "confirm": 1,
+    })
+    monkeypatch.setattr(introspection, "get_table_schema", lambda t, ds, db: {
+        "columns": [
+            {"field": "id", "type": "BIGINT"},
+            {"field": "area_range", "type": "TEXT"},
+        ],
+        "indexes": [], "constraints": [],
+    })
+
+    def fake_execute(sql, ds, code, max_rows=100, summarize=False):
+        if "area_range" in sql or sql.startswith("SELECT * FROM (SELECT * FROM"):
+            raise UnicodeDecodeError("gbk", b"\x81", 0, 1, "illegal multibyte sequence")
+        return {"columns": [], "data": []}
+
+    monkeypatch.setattr(console_mod, "execute_browser_read_only", fake_execute)
+    body = client.post("/api/browse/preview", headers=headers,
+                       json={"dir": "*", "code": "demo_db", "table": "t"}).json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "PREVIEW_DECODE_ERROR"
+    message = body["error"]["message"]
+    assert "area_range（TEXT）" in message
+    assert "0x81" in message
+    assert "其余 1 个字段可正常读取" in message
+
+
+def test_error_toast_is_sticky_until_closed():
+    server, thread = _serve_static()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            page = browser.new_context().new_page()
+            page.add_init_script("window.DATAPILOT_TOKEN = 'test-token';")
+            page.goto(f"http://127.0.0.1:{server.server_port}/static/index.html")
+            page.wait_for_function("typeof toast === 'function'")
+            page.evaluate("document.querySelectorAll('#toast-root .toast').forEach(n => n.remove())")
+            page.evaluate("toast('数据预览失败详情', 'error')")
+            assert page.locator("#toast-root .toast.error .toast-close").count() == 1
+            page.wait_for_timeout(3600)
+            assert page.locator("#toast-root .toast.error").count() == 1
+            page.locator("#toast-root .toast.error .toast-close").click()
+            assert page.locator("#toast-root .toast.error").count() == 0
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

@@ -86,7 +86,22 @@ async function api(path, options = {}) {
 function toast(message, type = "success") {
   const node = document.createElement("div");
   node.className = `toast ${type}`;
-  node.textContent = message;
+  const text = document.createElement("span");
+  text.className = "toast-message";
+  text.textContent = message;
+  node.append(text);
+  if (type === "error") {
+    // 错误提示常驻：必须点 × 才关闭，避免一闪而过看不清失败原因
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "toast-close";
+    close.setAttribute("aria-label", "关闭提示");
+    close.textContent = "×";
+    close.addEventListener("click", () => node.remove());
+    node.append(close);
+  } else {
+    setTimeout(() => node.remove(), 3200);
+  }
   const openDialog = [...document.querySelectorAll("dialog[open]")].pop();
   let root = document.querySelector("#toast-root");
   if (openDialog) {
@@ -98,7 +113,6 @@ function toast(message, type = "success") {
     }
   }
   root.append(node);
-  setTimeout(() => node.remove(), 3200);
 }
 
 function setStatus(text) {
