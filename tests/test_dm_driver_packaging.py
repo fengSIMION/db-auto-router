@@ -37,3 +37,15 @@ def test_spec_bundles_dm_dpi_runtime_and_sqlglot_dialects():
     assert 'collect_submodules("sqlglot.dialects")' in spec
     assert '"dpi"' in spec
     assert "binaries=dm_binaries" in spec
+
+
+def test_probe_connection_dm_uses_lazy_driver_loader(monkeypatch):
+    import db_auto_router.console as console
+    import db_auto_router.drivers as drivers
+
+    fake = MagicMock()
+    recorded = []
+    monkeypatch.setattr(drivers, "get_driver", lambda db_type: recorded.append(db_type) or fake)
+    result = console.probe_connection("dm", "127.0.0.1:5236", "SYSDBA", "pwd")
+    assert recorded == ["dm"]
+    assert result["connected"] is True

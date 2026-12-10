@@ -225,11 +225,14 @@ def probe_connection(db_type, url, user, pwd, dbname=""):
                 dsn=url, user=user, password=pwd, connect_timeout=8,
             )
         elif db_type == "dm":
-            import dmPython
+            # 必须走 drivers.get_driver：它会在导入 dmPython 前注册达梦 DPI 的 DLL 目录。
+            # 直接 import dmPython 在 EXE（PyInstaller 冻结）里会因 DLL 搜索路径未注册而失败。
+            from db_auto_router.drivers import get_driver
 
+            dm_python = get_driver("dm")
             host, _, rest = url.partition(":")
             port = rest.split("/", 1)[0] or "5236"
-            conn = dmPython.connect(
+            conn = dm_python.connect(
                 server=host, port=int(port), user=user, password=pwd,
             )
         elif db_type == "oracle":
