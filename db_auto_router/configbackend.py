@@ -47,6 +47,7 @@ class SqliteBackend:
             db_type TEXT NOT NULL, conn_url TEXT NOT NULL, db_user TEXT NOT NULL,
             db_password TEXT NOT NULL, db_schema TEXT, is_default INTEGER DEFAULT 0,
             write_confirm INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (dir_path, db_code))""")
         # 老配置库补 db_schema / write_confirm 列（与 MCP 侧共用同一实现，避免 DDL 漂移）
         from db_auto_router.datasources import upgrade_sqlite_config_schema
@@ -62,12 +63,15 @@ class SqliteBackend:
         c = self._conn()
         try:
             # 行形状（9 字段，MysqlBackend 同口径）：... is_default, write_confirm
-            # 排序：目录分组，组内默认数据源（is_default=1）置顶，再按数据库名称——
-            # 与 MCP 侧选默认源的口径一致（is_default DESC 优先）
+            # 排序：工作空间分组（组按组内最新创建时间倒序），组内按创建时间倒序——
+            # 最新创建的数据源排在第一条，同一工作空间的相邻；老行 created_at 为空串，
+            # 排在有创建时间的行之后，再按默认源、名称稳定排序
             return c.execute("SELECT dir_path, db_name, db_code, db_type, conn_url,"
                              " db_user, db_schema, is_default, write_confirm"
-                             " FROM mcp_datasource_config"
-                             " ORDER BY dir_path, is_default DESC, db_code").fetchall()
+                             " FROM mcp_datasource_config t"
+                             " ORDER BY (SELECT MAX(created_at) FROM mcp_datasource_config g"
+                             "           WHERE g.dir_path = t.dir_path) DESC,"
+                             " t.created_at DESC, t.is_default DESC, t.db_code").fetchall()
         finally:
             c.close()
 
@@ -93,12 +97,13 @@ class SqliteBackend:
             if err:
                 return False, err
             if orig is None:
+                from db_auto_router.datasources import created_at_now
                 c.execute("INSERT INTO mcp_datasource_config (dir_path, db_name, db_code,"
                           " db_type, conn_url, db_user, db_password, db_schema, is_default,"
-                          " write_confirm) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                          " write_confirm, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                           (v["dir"], v["name"], v["code"], v["type"], v["url"],
                            v["user"], protect_secret(v["pwd"]), v.get("schema", ""), v["default"],
-                           v["confirm"]))
+                           v["confirm"], created_at_now()))
             else:
                 c.execute("UPDATE mcp_datasource_config SET dir_path=?, db_name=?, db_code=?,"
                           " db_type=?, conn_url=?, db_user=?, db_password=?, db_schema=?,"
@@ -217,6 +222,9 @@ class MysqlBackend:
     def has_write_confirm(self):
         return self.has_column("write_confirm")
 
+    def has_created_at(self):
+        return self.has_column("created_at")
+
     def fetch_all(self):
         # 一条连接走完列探测 + 列表查询：原来两次 has_column 各开一条、主查询再开
         # 一条，共三条连接（见 has_column 注释）。
@@ -235,9 +243,16 @@ class MysqlBackend:
             cols.append("is_default")
             if has_confirm:
                 cols.append("write_confirm")
-            # 排序与 SqliteBackend 同口径：目录分组，组内默认数据源置顶，再按数据库名称
-            cur.execute(f"SELECT {', '.join(cols)} FROM mcp_datasource_config"
-                        " ORDER BY dir_path, is_default DESC, db_code")
+            # 排序与 SqliteBackend 同口径：工作空间分组（组按组内最新创建时间倒序），
+            # 组内创建时间倒序；缺 created_at 列（老库且补列失败）时退回旧口径
+            if self.has_column("created_at", conn=c):
+                cur.execute(f"SELECT {', '.join(cols)} FROM mcp_datasource_config t"
+                            " ORDER BY (SELECT MAX(created_at) FROM mcp_datasource_config g"
+                            "           WHERE g.dir_path = t.dir_path) DESC,"
+                            " t.created_at DESC, t.is_default DESC, t.db_code")
+            else:
+                cur.execute(f"SELECT {', '.join(cols)} FROM mcp_datasource_config"
+                            " ORDER BY dir_path, is_default DESC, db_code")
             # 行形状与 SqliteBackend 一致（9 字段）；缺列时补安全默认
             # （schema='' / write_confirm=1=需审核），保证上层解包不炸
             rows = [(r["dir_path"], r["db_name"], r["db_code"], r["db_type"],
@@ -267,6 +282,8 @@ class MysqlBackend:
         try:
             from db_auto_router.datasources import (
                 check_datasource_conflict,
+                created_at_now,
+                ensure_mysql_created_at_column,
                 ensure_mysql_password_column,
             )
 
@@ -295,6 +312,12 @@ class MysqlBackend:
                 sql_set += ", write_confirm=%s"
                 vals += (v["confirm"],)
             if orig is None:
+                # 新增记录写入创建时间：老库先尽力补列（无 ALTER 权限则跳过，排序退回旧口径）
+                ensure_mysql_created_at_column(c)
+                MysqlBackend._columns.pop("created_at", None)
+                if self.has_created_at():
+                    sql_set += ", created_at=%s"
+                    vals += (created_at_now(),)
                 cur.execute(f"INSERT INTO mcp_datasource_config SET {sql_set}", vals)
             else:
                 cur.execute(f"UPDATE mcp_datasource_config SET {sql_set}"

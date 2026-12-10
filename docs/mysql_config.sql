@@ -31,6 +31,7 @@ CREATE TABLE `mcp_datasource_config`  (
   `db_password` varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '登录密码（Windows DPAPI 加密）',
   `db_schema` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL COMMENT 'PG/GaussDB的schema或Oracle/达梦的owner；MySQL留空(库名取db_code)',
   `is_default` tinyint(4) NULL DEFAULT 0 COMMENT '是否默认数据源：0-否，1-是',
+  `created_at` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '创建时间 YYYY-MM-DD HH:MM:SS；编辑不变，控制台排序用',
   PRIMARY KEY (`dir_path`, `db_code`) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci ROW_FORMAT = Dynamic;
 
@@ -85,3 +86,26 @@ ALTER TABLE `mcp_datasource_config`
 
 -- 补列后让运行中的 MCP 立刻感知：调用 refresh_datasources 工具
 -- （或重启 AI 会话）。缺列期间 MCP 会自动降级为旧行为，不会报错。
+
+-- ============================================================================
+-- v5.1 迁移：老配置库补 created_at 列（新建库无需执行）
+-- ----------------------------------------------------------------------------
+-- 背景：DataPilot 控制台的数据源列表改为按「工作空间分组 + 创建时间倒序」展示——
+-- 最新创建的数据源排在第一条，同一工作空间的数据源相邻。排序需要创建时间，
+-- 老配置库没有这一列。
+--
+-- 现在的规则：新增数据源时写入 created_at（本地时间，定长格式）；编辑数据源
+-- 不修改该列。老行保持空串，排在同工作空间内有创建时间的行之后。
+-- GUI 保存时会尽力自动补列；本段供手动执行（无 ALTER 权限的账号可由 DBA 代执行）。
+--
+-- 注意在 mcp 配置库上执行，不要在执行数据源所在的业务库上执行：
+--   USE mcp;
+-- ============================================================================
+ALTER TABLE `mcp_datasource_config`
+  ADD COLUMN `created_at` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+  NOT NULL DEFAULT ''
+  COMMENT '创建时间 YYYY-MM-DD HH:MM:SS；编辑不变，控制台排序用'
+  AFTER `is_default`;
+
+-- 补列后让运行中的 MCP 立刻感知：调用 refresh_datasources 工具
+-- （或重启 AI 会话）。缺列期间排序自动退回旧口径（按目录+名称），不会报错。
