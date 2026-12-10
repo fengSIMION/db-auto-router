@@ -969,7 +969,7 @@ function renderDdl(info) {
   state.browser.ddl = ddl;
   const source = info.source === "native" ? "数据库原生" : "由表结构合成";
   result.innerHTML = `
-    <div class="ddl-toolbar"><b>建表语句（${source}）</b><span class="spacer"></span><button id="ddl-copy" class="secondary">一键复制</button></div>
+    <div class="ddl-toolbar"><b>建表语句 · ${esc(state.browser.currentTable)}（${source}）</b><span class="spacer"></span><button id="ddl-copy" class="secondary">一键复制</button></div>
     <pre class="ddl-pre">${esc(ddl)}</pre>`;
   result.querySelector("#ddl-copy").addEventListener("click", () => copyText(ddl));
 }

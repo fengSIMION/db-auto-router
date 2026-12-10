@@ -724,6 +724,36 @@ def get_table_ddl(table_name: str, ds: Dict[str, str], default_db: str) -> Dict:
         finally:
             if conn is not None:
                 put_connection(ds, conn, conn_db)
+    if db_type == "dm":
+        conn = None
+        try:
+            conn = get_connection(ds, conn_db)
+            with safe_cursor(conn) as cursor:
+                owner = _schema or ds.get("db_user") or ""
+                if owner:
+                    cursor.execute(
+                        "SELECT DBMS_METADATA.GET_DDL('TABLE', :1, :2) FROM DUAL",
+                        (real_table, owner.upper()),
+                    )
+                else:
+                    cursor.execute(
+                        "SELECT DBMS_METADATA.GET_DDL('TABLE', :1) FROM DUAL",
+                        (real_table,),
+                    )
+                row = cursor.fetchone()
+                ddl = None
+                if row:
+                    first = list(row.values())[0] if isinstance(row, dict) else row[0]
+                    if hasattr(first, "read"):
+                        first = first.read()
+                    ddl = str(first).strip() if first else ""
+                if ddl:
+                    return {"ddl": ddl, "dialect": db_type, "source": "native"}
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                put_connection(ds, conn, conn_db)
     return {
         "ddl": _synthesize_ddl(real_table, columns, indexes, db_type),
         "dialect": db_type,
@@ -781,6 +811,7 @@ def search_tables_by_keyword(keyword: str, ds: Dict[str, str], default_db: str, 
                 LEFT JOIN ALL_TAB_COMMENTS c
                     ON t.TABLE_NAME = c.TABLE_NAME AND t.OWNER = c.OWNER
                 WHERE t.OWNER = :owner
+                AND t.TABLE_NAME NOT LIKE '%$%'
                 AND (LOWER(t.TABLE_NAME) LIKE LOWER(:kw1) OR LOWER(c.COMMENTS) LIKE LOWER(:kw2))
                 ORDER BY t.TABLE_NAME
             """
@@ -789,6 +820,7 @@ def search_tables_by_keyword(keyword: str, ds: Dict[str, str], default_db: str, 
                 LEFT JOIN ALL_TAB_COMMENTS c
                     ON t.TABLE_NAME = c.TABLE_NAME AND t.OWNER = c.OWNER
                 WHERE t.OWNER = :owner
+                AND t.TABLE_NAME NOT LIKE '%$%'
                 AND (LOWER(t.TABLE_NAME) LIKE LOWER(:kw1) OR LOWER(c.COMMENTS) LIKE LOWER(:kw2))
             """
             data_params = {"kw1": kw_like, "kw2": kw_like, "owner": schema.upper()}
@@ -798,13 +830,15 @@ def search_tables_by_keyword(keyword: str, ds: Dict[str, str], default_db: str, 
                 SELECT t.TABLE_NAME as table_name, c.COMMENTS as table_comment
                 FROM USER_TABLES t
                 LEFT JOIN USER_TAB_COMMENTS c ON t.TABLE_NAME = c.TABLE_NAME
-                WHERE LOWER(t.TABLE_NAME) LIKE LOWER(:kw1) OR LOWER(c.COMMENTS) LIKE LOWER(:kw2)
+                WHERE t.TABLE_NAME NOT LIKE '%$%'
+                  AND (LOWER(t.TABLE_NAME) LIKE LOWER(:kw1) OR LOWER(c.COMMENTS) LIKE LOWER(:kw2))
                 ORDER BY t.TABLE_NAME
             """
             count_sql = """
                 SELECT COUNT(*) FROM USER_TABLES t
                 LEFT JOIN USER_TAB_COMMENTS c ON t.TABLE_NAME = c.TABLE_NAME
-                WHERE LOWER(t.TABLE_NAME) LIKE LOWER(:kw1) OR LOWER(c.COMMENTS) LIKE LOWER(:kw2)
+                WHERE t.TABLE_NAME NOT LIKE '%$%'
+                  AND (LOWER(t.TABLE_NAME) LIKE LOWER(:kw1) OR LOWER(c.COMMENTS) LIKE LOWER(:kw2))
             """
             data_params = {"kw1": kw_like, "kw2": kw_like}
             count_params = dict(data_params)
@@ -846,6 +880,7 @@ def search_tables_by_keyword(keyword: str, ds: Dict[str, str], default_db: str, 
             FROM ALL_TABLES t
             LEFT JOIN ALL_TAB_COMMENTS c ON t.TABLE_NAME = c.TABLE_NAME AND t.OWNER = c.OWNER
             WHERE t.OWNER = {owner_cond}
+            AND t.TABLE_NAME NOT LIKE '%$%'
             AND (LOWER(t.TABLE_NAME) LIKE LOWER(:kw1) OR LOWER(c.COMMENTS) LIKE LOWER(:kw2))
             ORDER BY
                 CASE WHEN LOWER(t.TABLE_NAME) LIKE LOWER(:kw1) THEN 0 ELSE 1 END,
@@ -859,6 +894,7 @@ def search_tables_by_keyword(keyword: str, ds: Dict[str, str], default_db: str, 
             SELECT COUNT(*) FROM ALL_TABLES t
             LEFT JOIN ALL_TAB_COMMENTS c ON t.TABLE_NAME = c.TABLE_NAME AND t.OWNER = c.OWNER
             WHERE t.OWNER = {owner_cond}
+            AND t.TABLE_NAME NOT LIKE '%$%'
             AND (LOWER(t.TABLE_NAME) LIKE LOWER(:kw1) OR LOWER(c.COMMENTS) LIKE LOWER(:kw2))
         """
         count_params = {"kw1": kw_like, "kw2": kw_like}

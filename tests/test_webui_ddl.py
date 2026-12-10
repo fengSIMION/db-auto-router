@@ -26,6 +26,43 @@ def test_synthesize_ddl_postgres_uses_quotes_and_comment_on():
     assert 'COMMENT ON COLUMN "orders"."id" IS \'主键\';' in ddl
 
 
+def test_get_table_ddl_dm_prefers_dbms_metadata(monkeypatch):
+    import contextlib
+
+    from db_auto_router import introspection
+
+    class FakeCursor:
+        def execute(self, sql, params=None):
+            self.sql = sql
+
+        def fetchone(self):
+            return ('CREATE TABLE "SCM"."k_area" (...)',)
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCursor()
+
+    @contextlib.contextmanager
+    def fake_safe_cursor(conn):
+        yield FakeCursor()
+
+    monkeypatch.setattr(introspection, "get_connection", lambda ds, db: FakeConn())
+    monkeypatch.setattr(introspection, "put_connection", lambda ds, conn, db: None)
+    monkeypatch.setattr(introspection, "safe_cursor", fake_safe_cursor)
+    monkeypatch.setattr(
+        introspection, "get_table_schema",
+        lambda t, ds, db: {"columns": [], "indexes": [], "constraints": []},
+    )
+    info = introspection.get_table_ddl("k_area", {"db_type": "dm", "db_user": "scm"}, "scm")
+    assert info["source"] == "native"
+    assert info["ddl"].startswith("CREATE TABLE")
+
+
+def test_table_search_filters_dollar_internal_tables():
+    src = (Path(__file__).resolve().parents[1] / "db_auto_router" / "introspection.py").read_text(encoding="utf-8")
+    assert src.count("NOT LIKE '%$%'") >= 4
+
+
 def test_synthesize_ddl_mysql_uses_backticks_and_inline_comment():
     columns = [
         {"field": "id", "type": "bigint", "nullable": "NO", "extra": "auto_increment", "comment": "主键"},
@@ -104,6 +141,7 @@ def test_ddl_tab_is_first_and_copy_writes_clipboard():
             assert tabs[0] == "ddl"
             assert page.locator('[data-tab="ddl"]').evaluate("el => el.classList.contains('active')")
             page.wait_for_function("document.querySelector('.ddl-pre')?.textContent.includes('CREATE TABLE')")
+            assert "orders" in page.locator("#browser-result .ddl-toolbar").inner_text()
             page.locator("#ddl-copy").click()
             page.wait_for_timeout(200)
             assert page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n") == DDL
