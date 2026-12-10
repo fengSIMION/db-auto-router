@@ -53,6 +53,14 @@ def get_driver(db_type: str):
         if mod is not None:
             return mod
         try:
+            if mod_name == "dmPython":
+                # dmPython 的 pip 包靠 dmPython.pth 在解释器启动时执行 import dmdpi，
+                # 由 dmdpi 把 site-packages/dpi 加入 DLL 搜索路径。PyInstaller 冻结后
+                # .pth 不生效，这里显式复刻；源码模式下重复执行也是幂等的。
+                try:
+                    importlib.import_module("dmdpi")
+                except Exception:
+                    pass
             mod = importlib.import_module(mod_name)
             if mod_name == "mysql.connector":
                 for plugin in (

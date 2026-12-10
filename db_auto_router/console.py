@@ -48,6 +48,16 @@ def install_driver(package: str) -> dict:
         raise ValueError(f"不允许安装未知包: {package!r}")
 
     python_exe = _pip_python_executable()
+    if getattr(sys, "frozen", False):
+        # 冻结 EXE 里 sys.executable 是 DataPilot.exe 而非 python.exe，
+        # "-m pip" 既装不上也加载不进打包环境；直接给出明确提示，
+        # 也避免误把参数交给 EXE 入口拉起第二个 GUI 实例。
+        return {
+            "ok": False,
+            "returncode": None,
+            "output": "",
+            "message": "EXE 版已内置全部数据库驱动，无需安装。若仍提示缺少驱动，说明当前 EXE 打包不完整，请更新到最新版 DataPilot.exe。",
+        }
     cmd = [
         python_exe,
         "-m",

@@ -709,7 +709,6 @@ function openDatasourceDialog(row = null, copy = false) {
   dialog.innerHTML = `
     <div class="dialog-header"><h2>${esc(title)}</h2><button data-close>关闭</button></div>
     <div class="dialog-body">
-      <div class="banner">当前修改写入：${esc(state.backend?.desc_short || "")}</div>
       <form id="datasource-form" class="form-grid">
         <label for="f-dir"><span class="required-mark" aria-hidden="true">*</span>工作空间</label><input id="f-dir" name="dir" value="${esc(values.dir ?? "*")}" required>
         <label for="f-name">项目名称</label><input id="f-name" name="name" value="${esc(values.name ?? "")}">
