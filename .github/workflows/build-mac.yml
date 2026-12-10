@@ -1,0 +1,23 @@
+name: build-mac
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # GitHub 的 macOS runner 默认为 Apple Silicon（arm64）
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build DataPilot.app
+        run: bash packaging/build_mac_app.sh
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DataPilot-mac
+          path: packaging/dist/DataPilot-mac-*.zip
+          if-no-files-found: error

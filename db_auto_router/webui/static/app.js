@@ -86,7 +86,22 @@ async function api(path, options = {}) {
 function toast(message, type = "success") {
   const node = document.createElement("div");
   node.className = `toast ${type}`;
-  node.textContent = message;
+  const text = document.createElement("span");
+  text.className = "toast-message";
+  text.textContent = message;
+  node.append(text);
+  if (type === "error") {
+    // 错误提示常驻：必须点 × 才关闭，避免一闪而过看不清失败原因
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "toast-close";
+    close.setAttribute("aria-label", "关闭提示");
+    close.textContent = "×";
+    close.addEventListener("click", () => node.remove());
+    node.append(close);
+  } else {
+    setTimeout(() => node.remove(), 3200);
+  }
   const openDialog = [...document.querySelectorAll("dialog[open]")].pop();
   let root = document.querySelector("#toast-root");
   if (openDialog) {
@@ -98,7 +113,6 @@ function toast(message, type = "success") {
     }
   }
   root.append(node);
-  setTimeout(() => node.remove(), 3200);
 }
 
 function setStatus(text) {
@@ -709,7 +723,6 @@ function openDatasourceDialog(row = null, copy = false) {
   dialog.innerHTML = `
     <div class="dialog-header"><h2>${esc(title)}</h2><button data-close>关闭</button></div>
     <div class="dialog-body">
-      <div class="banner">当前修改写入：${esc(state.backend?.desc_short || "")}</div>
       <form id="datasource-form" class="form-grid">
         <label for="f-dir"><span class="required-mark" aria-hidden="true">*</span>工作空间</label><input id="f-dir" name="dir" value="${esc(values.dir ?? "*")}" required>
         <label for="f-name">项目名称</label><input id="f-name" name="name" value="${esc(values.name ?? "")}">
@@ -970,7 +983,7 @@ function renderDdl(info) {
   state.browser.ddl = ddl;
   const source = info.source === "native" ? "数据库原生" : "由表结构合成";
   result.innerHTML = `
-    <div class="ddl-toolbar"><b>建表语句（${source}）</b><span class="spacer"></span><button id="ddl-copy" class="secondary">一键复制</button></div>
+    <div class="ddl-toolbar"><b>建表语句 · ${esc(state.browser.currentTable)}（${source}）</b><span class="spacer"></span><button id="ddl-copy" class="secondary">一键复制</button></div>
     <pre class="ddl-pre">${esc(ddl)}</pre>`;
   result.querySelector("#ddl-copy").addEventListener("click", () => copyText(ddl));
 }

@@ -79,6 +79,10 @@ _COLUMN_MISSING_NOTES = {
     "write_confirm": ("[mysql] 配置库 mcp_datasource_config 缺 write_confirm 列：全部数据源按"
                       "「写操作需人工审核」处理（安全默认，行为与 v4.6 之前一致）。"
                       "补列语句见 docs/mysql_config.sql v4.6 迁移段"),
+    "created_at": ("[mysql] 配置库 mcp_datasource_config 缺 created_at 列：控制台排序退回"
+                   "旧口径（按目录+名称），其余功能不受影响。"
+                   "补列语句见 docs/mysql_config.sql v5.1 迁移段"),
+
 }
 
 
@@ -137,6 +141,7 @@ CREATE TABLE IF NOT EXISTS mcp_datasource_config (
     db_schema   TEXT,
     is_default  INTEGER DEFAULT 0,
     write_confirm INTEGER NOT NULL DEFAULT 1,
+    created_at   TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (dir_path, db_code)
 )
 """
@@ -149,6 +154,8 @@ _SQLITE_MIGRATION_COLUMNS = (
     ("db_schema", "TEXT", "PG/Oracle 表结构查询可指定 schema"),
     ("write_confirm", "INTEGER NOT NULL DEFAULT 1",
      "写操作是否需人工审核：0-开发库免确认，1-需审核"),
+    ("created_at", "TEXT NOT NULL DEFAULT ''",
+     "创建时间：控制台按工作空间分组、组内创建时间倒序（老行为空串=排在组内最后）"),
 )
 
 
@@ -414,6 +421,36 @@ def _mysql_probe_version_uncached() -> Optional[int]:
         safe_close(conn)
 
 
+def created_at_now() -> str:
+    """数据源创建时间戳：本地时间、定宽格式，字符串比较即时间先后。"""
+    import datetime
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def ensure_mysql_created_at_column(conn) -> None:
+    """老 MySQL 配置库补 created_at 列（尽力而为）。
+
+    无 ALTER 权限时静默跳过：排序退回旧口径（目录+名称），其余功能不受影响。
+    """
+    try:
+        if mysql_config_has_column(conn, "created_at"):
+            return
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "ALTER TABLE mcp_datasource_config ADD COLUMN created_at "
+                "varchar(32) NULL DEFAULT '' "
+                "COMMENT '创建时间 YYYY-MM-DD HH:MM:SS；编辑不变，控制台排序用'"
+            )
+            conn.commit()
+        finally:
+            cur.close()
+        _MYSQL_COLUMN_CACHE.pop("created_at", None)
+        logger.info("MySQL 配置库已自动升级：新增 created_at 列（创建时间，控制台排序用）")
+    except Exception as e:
+        logger.warning(f"[mysql] 补 created_at 列失败，排序退回旧口径: {e}")
+
+
 def bump_mysql_config_version() -> Optional[str]:
     """管理工具（GUI/CLI）写完 MySQL 配置库后调用：版本号 +1 触发 MCP 秒级感知。
     独立暴露为模块级函数供外部脚本 import，是 mcp_config_meta DDL + bump SQL 的唯一实现
@@ -470,6 +507,7 @@ CREATE TABLE IF NOT EXISTS mcp_datasource_config (
   db_schema     varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL COMMENT 'PG/GaussDB的schema或Oracle/达梦的owner；MySQL留空(库名取db_code)',
   write_confirm tinyint(4) NULL DEFAULT 1 COMMENT '写操作是否需人工审核：0-否(开发库免确认)，1-是',
   is_default    tinyint(4) NULL DEFAULT 0 COMMENT '是否默认数据源：0-否，1-是',
+  created_at    varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '创建时间 YYYY-MM-DD HH:MM:SS；编辑不变，控制台排序用',
   PRIMARY KEY (dir_path, db_code) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci ROW_FORMAT = Dynamic
 """

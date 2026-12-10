@@ -153,7 +153,7 @@ def cmd_add():
     try:
         # v4.9：保存前预检（目录+名称唯一、同目录默认唯一）。与 GUI 共用同一份规则，
         # 见 db_auto_router.datasources.check_datasource_conflict
-        from db_auto_router.datasources import check_datasource_conflict
+        from db_auto_router.datasources import check_datasource_conflict, created_at_now
         err = check_datasource_conflict(
             lambda sql, p: conn.execute(sql, p).fetchall(), None,
             {"dir": dir_path, "code": db_code, "default": is_def})
@@ -162,9 +162,9 @@ def cmd_add():
             return
         conn.execute(
             "INSERT INTO mcp_datasource_config "
-            "(dir_path, db_name, db_code, db_type, conn_url, db_user, db_password, db_schema, is_default, write_confirm) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (dir_path, db_name, db_code, db_type, conn_url, db_user, protect_secret(db_password), db_schema, is_def, write_confirm))
+            "(dir_path, db_name, db_code, db_type, conn_url, db_user, db_password, db_schema, is_default, write_confirm, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (dir_path, db_name, db_code, db_type, conn_url, db_user, protect_secret(db_password), db_schema, is_def, write_confirm, created_at_now()))
         conn.commit()
         print(f"✅ 已添加: {db_code} ({db_type} @ {conn_url})" +
               ("，任意工作空间兜底" if dir_path in ("*", "") else f"，工作空间 {dir_path}"))

@@ -48,6 +48,16 @@ def install_driver(package: str) -> dict:
         raise ValueError(f"不允许安装未知包: {package!r}")
 
     python_exe = _pip_python_executable()
+    if getattr(sys, "frozen", False):
+        # 冻结 EXE 里 sys.executable 是 DataPilot.exe 而非 python.exe，
+        # "-m pip" 既装不上也加载不进打包环境；直接给出明确提示，
+        # 也避免误把参数交给 EXE 入口拉起第二个 GUI 实例。
+        return {
+            "ok": False,
+            "returncode": None,
+            "output": "",
+            "message": "EXE 版已内置全部数据库驱动，无需安装。若仍提示缺少驱动，说明当前 EXE 打包不完整，请更新到最新版 DataPilot.exe。",
+        }
     cmd = [
         python_exe,
         "-m",
@@ -215,11 +225,14 @@ def probe_connection(db_type, url, user, pwd, dbname=""):
                 dsn=url, user=user, password=pwd, connect_timeout=8,
             )
         elif db_type == "dm":
-            import dmPython
+            # 必须走 drivers.get_driver：它会在导入 dmPython 前注册达梦 DPI 的 DLL 目录。
+            # 直接 import dmPython 在 EXE（PyInstaller 冻结）里会因 DLL 搜索路径未注册而失败。
+            from db_auto_router.drivers import get_driver
 
+            dm_python = get_driver("dm")
             host, _, rest = url.partition(":")
             port = rest.split("/", 1)[0] or "5236"
-            conn = dmPython.connect(
+            conn = dm_python.connect(
                 server=host, port=int(port), user=user, password=pwd,
             )
         elif db_type == "oracle":

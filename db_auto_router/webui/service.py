@@ -256,10 +256,13 @@ class ConsoleService:
     def browse_tables(self, payload: BrowseRequest):
         from db_auto_router.introspection import search_tables_by_keyword
 
-        ds = self._datasource(payload)
-        result = search_tables_by_keyword(
-            payload.keyword or "%", ds, payload.code, limit=1000
-        )
+        try:
+            ds = self._datasource(payload)
+            result = search_tables_by_keyword(
+                payload.keyword or "%", ds, payload.code, limit=1000
+            )
+        except Exception as exc:
+            return fail("BROWSE_FAILED", f"表列表加载失败：{type(exc).__name__}: {exc}")
         return ok(result.get("data", []), total_rows=result.get("total_count", 0))
 
     def browse_schema(self, payload: BrowseRequest):
@@ -267,40 +270,106 @@ class ConsoleService:
 
         if not payload.table:
             return fail("TABLE_REQUIRED", "请选择表")
-        ds = self._datasource(payload)
-        return ok(get_table_schema(payload.table, ds, payload.code))
+        try:
+            ds = self._datasource(payload)
+            return ok(get_table_schema(payload.table, ds, payload.code))
+        except Exception as exc:
+            return fail("BROWSE_FAILED", f"表结构加载失败：{type(exc).__name__}: {exc}")
 
     def browse_ddl(self, payload: BrowseRequest):
         from db_auto_router.introspection import get_table_ddl
 
         if not payload.table:
             return fail("TABLE_REQUIRED", "请选择表")
-        ds = self._datasource(payload)
-        return ok(get_table_ddl(payload.table, ds, payload.code))
+        try:
+            ds = self._datasource(payload)
+            return ok(get_table_ddl(payload.table, ds, payload.code))
+        except Exception as exc:
+            return fail("BROWSE_FAILED", f"建表语句加载失败：{type(exc).__name__}: {exc}")
 
     def browse_indexes(self, payload: BrowseRequest):
         from db_auto_router.introspection import get_table_indexes
 
         if not payload.table:
             return fail("TABLE_REQUIRED", "请选择表")
-        ds = self._datasource(payload)
-        return ok(get_table_indexes(payload.table, ds, payload.code))
+        try:
+            ds = self._datasource(payload)
+            return ok(get_table_indexes(payload.table, ds, payload.code))
+        except Exception as exc:
+            return fail("BROWSE_FAILED", f"索引加载失败：{type(exc).__name__}: {exc}")
 
     def browse_preview(self, payload: BrowseRequest):
         if not payload.table:
             return fail("TABLE_REQUIRED", "请选择表")
-        ds = self._datasource(payload)
-        sql = console.table_preview_sql(payload.table, ds.get("db_type", ""))
-        result = console.execute_browser_read_only(
-            sql, ds, payload.code, max_rows=100, summarize=False
-        )
+        ds = None
+        try:
+            ds = self._datasource(payload)
+            sql = console.table_preview_sql(payload.table, ds.get("db_type", ""))
+            result = console.execute_browser_read_only(
+                sql, ds, payload.code, max_rows=100, summarize=False
+            )
+        except UnicodeDecodeError as exc:
+            return fail(
+                "PREVIEW_DECODE_ERROR",
+                self._diagnose_decode_error(ds, payload.code, payload.table, exc),
+            )
+        except Exception as exc:
+            return fail("BROWSE_FAILED", f"数据预览失败：{type(exc).__name__}: {exc}")
         return ok(result)
 
-    def browse_query(self, payload: QueryRequest):
-        ds = self._datasource(payload)
+    def _diagnose_decode_error(self, ds, code: str, table: str, exc: Exception) -> str:
+        """逐列探测，定位无法解码的具体字段。
+
+        整表预览报 UnicodeDecodeError 时，用户需要知道到底是哪个字段出了问题，
+        才能决定排除谁继续看数据。这里对每个字段单独执行一次与预览同范围
+        （前 100 行）的查询，同样报解码错误的字段即为问题字段。
+        """
+        from db_auto_router.introspection import get_table_schema
+
+        db_type = (ds.get("db_type") or "").lower().strip() if ds else ""
         try:
+            columns = (get_table_schema(table, ds, code) or {}).get("columns") or []
+        except Exception:
+            columns = []
+        table_quoted = console.quote_browser_identifier(table, db_type)
+        bad, checked = [], 0
+        for col in columns:
+            name = col.get("field")
+            if not name:
+                continue
+            col_quoted = console.quote_browser_identifier(name, db_type)
+            if db_type in ("oracle", "dm"):
+                sql = f"SELECT * FROM (SELECT {col_quoted} FROM {table_quoted}) WHERE ROWNUM <= 100"
+            else:
+                sql = f"SELECT {col_quoted} FROM {table_quoted} LIMIT 100"
+            try:
+                console.execute_browser_read_only(sql, ds, code, max_rows=100, summarize=False)
+                checked += 1
+            except UnicodeDecodeError:
+                bad.append(f"{name}（{col.get('type') or '未知类型'}）")
+            except Exception:
+                pass
+        if bad:
+            return (
+                f"表 {table} 前 100 行数据验证失败，无法解码的字段：{'、'.join(bad)}。\n"
+                f"原始错误：{exc}\n"
+                f"其余 {checked} 个字段可正常读取，可在“SQL 查询”中排除上述字段查看数据。"
+            )
+        if columns and checked == 0:
+            return f"表 {table} 前 100 行数据整表均无法解码（所有字段验证失败）。\n原始错误：{exc}"
+        return f"表 {table} 前 100 行数据无法解码，且未能定位到具体字段。\n原始错误：{exc}"
+
+    def browse_query(self, payload: QueryRequest):
+        try:
+            ds = self._datasource(payload)
             result = console.execute_browser_read_only(
                 payload.sql, ds, payload.code, max_rows=1000, summarize=False
+            )
+        except UnicodeDecodeError as exc:
+            return fail(
+                "QUERY_DECODE_ERROR",
+                f"查询结果含有当前客户端字符集无法解码的数据（{exc}）。"
+                "请尝试排除相关列，或用 export_csv 导出处理。",
             )
         except Exception as exc:
             return fail("QUERY_FAILED", f"{type(exc).__name__}: {exc}")

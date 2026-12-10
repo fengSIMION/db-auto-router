@@ -72,6 +72,13 @@ def _wait_until_ready(port: int, timeout: float = 5.0):
     return False
 
 
+def _webview_gui():
+    """pywebview 渲染后端：Windows 用 EdgeChromium（WebView2）；macOS 交给 pywebview 自动选择（Cocoa/WebKit）。"""
+    if sys.platform == "win32":
+        return "edgechromium"
+    return None
+
+
 def _target_work_area():
     if sys.platform != "win32":
         return None
@@ -651,7 +658,7 @@ def run_desktop(backend=None, claim_instance=True, startup_splash=None):
 
             active_backend = backend or get_backend()[0]
             if splash:
-                splash.set_status("正在启动本地服务…")
+                splash.set_status("正在启动...")
             app = build_app(backend=active_backend, token=token)
             server = uvicorn.Server(
                 uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
@@ -705,7 +712,7 @@ def run_desktop(backend=None, claim_instance=True, startup_splash=None):
     window.events.before_show += lambda: apply_window_icon(window, desktop_icon_path())
     try:
         webview.start(
-            gui="edgechromium",
+            gui=_webview_gui(),
             debug=False,
             private_mode=True,
             icon=str(desktop_icon_path()),

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """PyInstaller spec for DataPilot single-file and cached-directory builds."""
 import os
+import sysconfig
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
@@ -42,7 +43,14 @@ hiddenimports = collect_submodules("db_auto_router") + collect_submodules("mysql
     "dmPython",
     "psycopg2",
     "oracledb",
-]
+    "dmdpi",
+] + collect_submodules("sqlglot.dialects")
+
+# dmPython 的运行时依赖：pip 包通过 dmPython.pth 在解释器启动时执行 import dmdpi，
+# 由 dmdpi 把 site-packages/dpi 加入 DLL 搜索路径。PyInstaller 冻结后 .pth 不生效，
+# 必须显式收集 dpi 目录的 DLL，并在导入 dmPython 前手动执行 dmdpi（见 drivers.py）。
+_dpi_dir = Path(sysconfig.get_paths()["purelib"]) / "dpi"
+dm_binaries = [(str(p), "dpi") for p in _dpi_dir.glob("*.dll")] if _dpi_dir.is_dir() else []
 
 excludes = [
     "numpy",
@@ -65,7 +73,7 @@ if BUILD_LAYOUT == "onedir":
 a = Analysis(
     [str(ROOT / "tools" / "datapilot_app.py")],
     pathex=[str(ROOT)],
-    binaries=[],
+    binaries=dm_binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

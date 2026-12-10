@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
@@ -49,6 +50,18 @@ def ensure_supported_dialect(dialect: str) -> None:
 class CliMissingError(DumpError):
     """本机找不到对应的 CLI 工具"""
     pass
+
+
+def _cli_missing_hint(tool: str) -> str:
+    """CLI 缺失时的补救指引：Windows 靠内置版本或安装客户端，macOS 用 Homebrew。"""
+    if sys.platform == "darwin":
+        install = "brew install mysql-client" if tool == "mysqldump" else "brew install libpq"
+        return f"找不到 {tool}（系统 PATH 中不存在）。请安装后重试，例如：{install}。"
+    client = "MySQL" if tool == "mysqldump" else "PostgreSQL"
+    return (
+        f"找不到 {tool}（EXE 内置版本缺失，系统 PATH 中也不存在）。"
+        f"请重新打包 DataPilot，或安装 {client} Client 并确认 {tool}.exe 在 PATH 中。"
+    )
 
 
 class CredentialLookupError(DumpError):
@@ -143,10 +156,7 @@ def _build_pg_dump_argv(*, ds: Dict[str, str],
     """Build a pg_dump command without putting credentials in argv."""
     cli = _resolve_pg_dump(cli_path)
     if not cli:
-        raise CliMissingError(
-            "找不到 pg_dump（EXE 内置版本缺失，系统 PATH 中也不存在）。"
-            "请重新打包 DataPilot，或安装 PostgreSQL Client 并确认 pg_dump.exe 在 PATH 中。"
-        )
+        raise CliMissingError(_cli_missing_hint("pg_dump"))
 
     dsn = _sanitize_pg_dsn(ds["conn_url"])
     argv = [
@@ -221,10 +231,7 @@ def _build_mysqldump_argv(*, ds: Dict[str, str],
         # 注意：cli_path 只是本模块内部函数的逃生舱，MCP 工具 dump_database 并未暴露该参数，
         # 所以这里不能提示"传 cli_path"——调用方照做会直接报未知参数。
         # 给一条 MCP 调用方真正能执行的补救动作。
-        raise CliMissingError(
-            "找不到 mysqldump（EXE 内置版本缺失，系统 PATH 中也不存在）。"
-            "请重新打包 DataPilot，或安装 MySQL Client 并确认 mysqldump.exe 在 PATH 中。"
-        )
+        raise CliMissingError(_cli_missing_hint("mysqldump"))
 
     parsed = parse_mysql_url(ds["conn_url"])
     host = parsed["host"]

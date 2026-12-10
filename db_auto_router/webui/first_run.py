@@ -43,8 +43,9 @@ def mcp_configuration_error():
     if not getattr(sys, "frozen", False):
         return None
     if get_build_mode() == "mysql" and not _env_path().exists():
+        app_name = "DataPilot.app" if sys.platform == "darwin" else "DataPilot.exe"
         return (
-            "MySQL 版 DataPilot 尚未配置。请先双击 DataPilot.exe，"
+            f"MySQL 版 DataPilot 尚未配置。请先打开 {app_name}，"
             "在连接配置窗口中填写 MySQL 配置库信息并保存。"
         )
     return None

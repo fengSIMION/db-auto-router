@@ -300,7 +300,10 @@ dialog:not([open]) { display: none; }
 
 #toast-root { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 1000; }
 .dialog-toast-root { position: absolute; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 20; }
-.toast { padding: 10px 14px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); }
+.toast { display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); max-width: min(560px, 80vw); }
+.toast-message { white-space: pre-wrap; word-break: break-word; }
+.toast-close { flex: none; border: none; background: transparent; color: var(--muted); font-size: 16px; line-height: 1.2; cursor: pointer; padding: 0 2px; }
+.toast-close:hover { color: var(--text); }
 .toast.success { border-left: 4px solid var(--success); }
 .toast.error { border-left: 4px solid var(--danger); }
 

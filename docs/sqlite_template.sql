@@ -43,6 +43,7 @@
 --     db_password TEXT NOT NULL,
 --     is_default  INTEGER DEFAULT 0,
 --     write_confirm INTEGER NOT NULL DEFAULT 1,
+--     created_at  TEXT NOT NULL DEFAULT '',
 --     PRIMARY KEY (dir_path, db_code)
 -- );
 

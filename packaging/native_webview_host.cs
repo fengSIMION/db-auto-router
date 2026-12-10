@@ -9,7 +9,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 public static class NativeWebViewHost
 {
-    private const string LoadingHtml = "<html><head><meta charset='utf-8'></head><body style='margin:0;font-family:Microsoft YaHei UI;background:#F3F6FA;color:#334155'><div style='height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px'><div style='width:34px;height:34px;border:4px solid #DBEAFE;border-top-color:#2563EB;border-radius:50%'></div><div style='font-size:16px;font-weight:600'>DataPilot</div><div style='font-size:13px;color:#64748B'>正在启动本地服务…</div></div></body></html>";
+    private const string LoadingHtml = "<html><head><meta charset='utf-8'></head><body style='margin:0;font-family:Microsoft YaHei UI;background:#F3F6FA;color:#334155'><div style='height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px'><div style='width:34px;height:34px;border:4px solid #DBEAFE;border-top-color:#2563EB;border-radius:50%'></div><div style='font-size:16px;font-weight:600'>DataPilot</div><div style='font-size:13px;color:#64748B'>正在启动...</div></div></body></html>";
 
     public static int Run(Task<Tuple<int, string>> readyTask, string iconPath, string userDataFolder, string title)
     {

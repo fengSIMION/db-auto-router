@@ -5,7 +5,12 @@ from __future__ import annotations
 import ctypes
 import sys
 import time
-from ctypes import wintypes
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+else:
+    # 非 Windows 平台不导入 ctypes.wintypes：模块仍可被导入，所有入口按"主进程"放行
+    wintypes = None
 
 
 ERROR_ALREADY_EXISTS = 183
