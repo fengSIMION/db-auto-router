@@ -23,6 +23,12 @@ def application_base_dir() -> Path:
         override = os.environ.get("DATAPILOT_APP_BASE_DIR", "").strip()
         if override:
             return Path(override).expanduser().resolve()
+        if sys.platform == "darwin":
+            # macOS 的 .app 包内不可写（下载的未签名应用还会被放到只读位置运行），
+            # 数据按系统惯例放在 Application Support，升级替换 .app 不会丢。
+            base = Path.home() / "Library" / "Application Support" / "DataPilot"
+            base.mkdir(parents=True, exist_ok=True)
+            return base
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[1]
 
