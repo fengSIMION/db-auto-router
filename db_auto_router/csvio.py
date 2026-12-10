@@ -13,6 +13,7 @@ from .config import (EXPORT_BATCH, EXPORT_MAX_ROWS, IMPORT_BATCH,
                      READ_TIMEOUT, QUERY_TIMEOUT_MAX, clamp_override)
 from .directconn import _open_direct_connection_with_timeout, _set_conn_autocommit
 from .errutil import safe_cursor
+from .jobs import JobCancelled
 from .pool import get_connection, put_connection, pool_key_for
 from .readonly import enable_read_only, release_read_only, readonly_field
 from .sqlguard import validate_read_only_sql, strip_trailing_comments
@@ -22,7 +23,7 @@ from .util import extract_db_and_table_from_sql, parse_cross_db_table, sql_place
 
 def export_csv_impl(sql: str, file_path: str, ds: Dict[str, str], default_db: str,
                     timeout: Optional[int] = None, max_rows: Optional[int] = None,
-                    progress_cb=None) -> Dict[str, Any]:
+                    progress_cb=None, cancel_event=None) -> Dict[str, Any]:
     """流式导出查询结果为 CSV（绕过常规行数限制）。
 
     - 仅允许只读 SQL（复用 validate_read_only_sql 校验，去掉查询工具的 LIMIT 自动追加）
@@ -33,6 +34,8 @@ def export_csv_impl(sql: str, file_path: str, ds: Dict[str, str], default_db: st
     validate_read_only_sql(sql)
     # 第二层（AST 二次判定）与 query 同一道门；此处方言来自 ds（调用方已解析数据源）
     validate_read_statement_ast(sql, ds.get("db_type", ""))
+    if cancel_event is not None and cancel_event.is_set():
+        raise JobCancelled("CSV 导出已取消")
 
     out_path = Path(file_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +108,8 @@ def export_csv_impl(sql: str, file_path: str, ds: Dict[str, str], default_db: st
                 writer = csv.writer(f)
                 writer.writerow(columns)
                 while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise JobCancelled("CSV 导出已取消")
                     rows = cursor.fetchmany(EXPORT_BATCH)
                     if not rows:
                         break
@@ -206,7 +211,8 @@ def count_csv_rows(file_path: str) -> Dict[str, Any]:
 
 
 def import_csv_impl(file_path: str, table_name: str, ds: Dict[str, str], default_db: str,
-                    batch_size: int = IMPORT_BATCH, truncate_first: bool = False) -> Dict[str, Any]:
+                    batch_size: int = IMPORT_BATCH, truncate_first: bool = False,
+                    progress_cb=None, cancel_event=None) -> Dict[str, Any]:
     """CSV 批量导入：读 CSV → executemany 分批插入 → 全部成功才提交（原子性）。
 
     - 列名从 CSV 表头读取，逐一校验合法性
@@ -223,6 +229,8 @@ def import_csv_impl(file_path: str, table_name: str, ds: Dict[str, str], default
     in_path = Path(file_path)
     if not in_path.exists():
         raise FileNotFoundError(f"CSV 文件不存在: {file_path}")
+    if cancel_event is not None and cancel_event.is_set():
+        raise JobCancelled("CSV 导入已取消")
 
     target_db, real_table = parse_cross_db_table(table_name, default_db)
     quoted_table = _quote_identifier(real_table)
@@ -254,6 +262,8 @@ def import_csv_impl(file_path: str, table_name: str, ds: Dict[str, str], default
 
                 batch: List[tuple] = []
                 for row in reader:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise JobCancelled("CSV 导入已取消")
                     if not row:
                         continue
                     if len(row) != col_count:
@@ -267,6 +277,8 @@ def import_csv_impl(file_path: str, table_name: str, ds: Dict[str, str], default
                         cursor.executemany(insert_sql, batch)
                         inserted += len(batch)
                         batch = []
+                        if progress_cb is not None:
+                            progress_cb(inserted, None)
                 if batch:
                     cursor.executemany(insert_sql, batch)
                     inserted += len(batch)

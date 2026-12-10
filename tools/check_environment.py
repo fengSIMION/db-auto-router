@@ -20,6 +20,14 @@ BASE_REQUIREMENTS = (
      "min_version": (1, 0), "reason": ".env loader"},
     {"module": "sqlglot", "distribution": "sqlglot", "pip_spec": "sqlglot>=30,<31",
      "min_version": (30,), "max_version": (31,), "reason": "SQL AST guard"},
+    {"module": "fastapi", "distribution": "fastapi", "pip_spec": "fastapi>=0.135,<1",
+     "min_version": (0, 135), "max_version": (1,), "reason": "DataPilot Web API"},
+    {"module": "starlette", "distribution": "starlette", "pip_spec": "starlette>=0.49.1,<1",
+     "min_version": (0, 49, 1), "max_version": (1,), "reason": "DataPilot ASGI framework"},
+    {"module": "uvicorn", "distribution": "uvicorn", "pip_spec": "uvicorn>=0.30,<1",
+     "min_version": (0, 30), "max_version": (1,), "reason": "DataPilot local server"},
+    {"module": "webview", "distribution": "pywebview", "pip_spec": "pywebview>=5,<6",
+     "min_version": (5,), "max_version": (6,), "reason": "DataPilot desktop shell"},
 )
 
 DRIVER_REQUIREMENTS = {

@@ -1,0 +1,117 @@
+import functools
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from playwright.sync_api import sync_playwright
+
+from db_auto_router import introspection
+from db_auto_router.webui.server import build_app
+
+STATIC_DIR = Path(__file__).resolve().parents[1] / "db_auto_router" / "webui" / "static"
+DDL = "CREATE TABLE `orders` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  PRIMARY KEY (`id`)\n);"
+
+
+def test_synthesize_ddl_postgres_uses_quotes_and_comment_on():
+    columns = [
+        {"field": "id", "type": "bigint", "nullable": "NO", "comment": "主键"},
+        {"field": "name", "type": "varchar(64)", "nullable": "YES", "comment": "名称"},
+    ]
+    indexes = [{"column_name": "id", "is_primary": 1, "seq_in_index": 1}]
+    ddl = introspection._synthesize_ddl("orders", columns, indexes, "postgres")
+    assert 'CREATE TABLE "orders"' in ddl
+    assert '"id" bigint NOT NULL' in ddl
+    assert 'PRIMARY KEY ("id")' in ddl
+    assert 'COMMENT ON COLUMN "orders"."id" IS \'主键\';' in ddl
+
+
+def test_synthesize_ddl_mysql_uses_backticks_and_inline_comment():
+    columns = [
+        {"field": "id", "type": "bigint", "nullable": "NO", "extra": "auto_increment", "comment": "主键"},
+    ]
+    indexes = [{"column_name": "id", "is_primary": 1, "seq_in_index": 1}]
+    ddl = introspection._synthesize_ddl("orders", columns, indexes, "mysql")
+    assert "CREATE TABLE `orders`" in ddl
+    assert "`id` bigint NOT NULL AUTO_INCREMENT" in ddl
+    assert "COMMENT '主键'" in ddl
+    assert "PRIMARY KEY (`id`)" in ddl
+
+
+def test_browse_ddl_endpoint_returns_ddl(tmp_path, monkeypatch):
+    from db_auto_router import configbackend
+
+    monkeypatch.setattr(configbackend.cfg, "SQLITE_DB_PATH", str(tmp_path / "datasources.db"))
+    backend = configbackend.SqliteBackend()
+    client = TestClient(build_app(backend=backend, token="t"))
+    headers = {"X-Auth-Token": "t"}
+    client.post("/api/datasources", headers=headers, json={
+        "dir": "*", "name": "Demo", "code": "demo_db", "type": "mysql",
+        "url": "127.0.0.1:3306", "user": "root", "pwd": "x", "schema": "",
+        "default": 1, "confirm": 1,
+    })
+    monkeypatch.setattr(introspection, "get_table_ddl", lambda table, ds, default_db: {
+        "ddl": DDL, "dialect": "mysql", "source": "native",
+    })
+    body = client.post("/api/browse/ddl", headers=headers, json={
+        "dir": "*", "code": "demo_db", "table": "orders",
+    }).json()
+    assert body["ok"] is True
+    assert body["data"]["ddl"] == DDL
+    missing = client.post("/api/browse/ddl", headers=headers, json={"dir": "*", "code": "demo_db"}).json()
+    assert missing["ok"] is False
+
+
+def _serve_static():
+    handler = functools.partial(SimpleHTTPRequestHandler, directory=str(STATIC_DIR.parent))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def test_ddl_tab_is_first_and_copy_writes_clipboard():
+    server, thread = _serve_static()
+
+    def mock_api(route):
+        path = route.request.url
+        if path.endswith("/api/backend"):
+            payload = {"ok": True, "data": {"kind": "sqlite", "desc": "d", "desc_short": "d", "fingerprint": 1, "fingerprint_text": "d", "can_refresh": False, "has_write_confirm": True}}
+        elif path.endswith("/api/datasources"):
+            payload = {"ok": True, "data": [{"dir": "*", "name": "Demo", "code": "demo_db", "type": "mysql", "url": "127.0.0.1:3306", "user": "root", "schema": "", "default": 1, "confirm": 1, "has_password": True}], "meta": {"total_rows": 1}}
+        elif path.endswith("/api/browse/tables"):
+            payload = {"ok": True, "data": [{"table_name": "orders", "table_comment": "订单表"}]}
+        elif path.endswith("/api/browse/ddl"):
+            payload = {"ok": True, "data": {"ddl": DDL, "dialect": "mysql", "source": "native"}}
+        else:
+            payload = {"ok": True, "data": [], "meta": {"total_rows": 0}}
+        route.fulfill(json=payload)
+
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 800})
+            context.grant_permissions(["clipboard-read", "clipboard-write"])
+            page = context.new_page()
+            page.route("**/api/**", mock_api)
+            page.add_init_script("window.DATAPILOT_TOKEN = 'test-token';")
+            page.goto(f"http://127.0.0.1:{server.server_port}/static/index.html")
+            page.wait_for_function("document.querySelectorAll('#datasource-table tbody tr').length === 1")
+            page.locator("#datasource-table tbody tr").dblclick()
+            page.wait_for_selector("#browser-dialog[open]")
+            page.wait_for_function("document.querySelector('#table-list button.active')?.dataset.table === 'orders'")
+            tabs = page.locator("#browser-dialog [data-tab]").evaluate_all("els => els.map(e => e.dataset.tab)")
+            assert tabs[0] == "ddl"
+            assert page.locator('[data-tab="ddl"]').evaluate("el => el.classList.contains('active')")
+            page.wait_for_function("document.querySelector('.ddl-pre')?.textContent.includes('CREATE TABLE')")
+            page.locator("#ddl-copy").click()
+            page.wait_for_timeout(200)
+            assert page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n") == DDL
+            assert "已复制" in page.locator("#browser-dialog .toast").inner_text()
+            assert page.locator("#toast-root .toast").count() == 0
+            context.close()
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

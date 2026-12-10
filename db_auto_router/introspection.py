@@ -637,6 +637,100 @@ def get_table_schema(table_name: str, ds: Dict[str, str], default_db: str) -> Di
                 put_connection(ds, conn, conn_db)
 
 
+def _ddl_quote(name: str, db_type: str) -> str:
+    if db_type == "mysql":
+        return "`" + str(name).replace("`", "``") + "`"
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _ddl_str_literal(value) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _ddl_default_literal(value) -> str:
+    text = str(value).strip()
+    try:
+        float(text)
+        return text
+    except ValueError:
+        pass
+    if text.upper() in ("CURRENT_TIMESTAMP", "NOW()", "SYSDATE", "NULL", "CURRENT_DATE"):
+        return text
+    return _ddl_str_literal(text)
+
+
+def _synthesize_ddl(table: str, columns: List[Dict], indexes: List[Dict], db_type: str) -> str:
+    """Build a CREATE TABLE statement from introspected columns/indexes."""
+    lines = []
+    for col in columns:
+        field = col.get("field") or col.get("column_name") or ""
+        line = "  " + _ddl_quote(field, db_type) + " " + str(col.get("type") or "").strip()
+        if str(col.get("nullable") or "").upper() in ("NO", "N"):
+            line += " NOT NULL"
+        extra = str(col.get("extra") or "")
+        default = col.get("default_value")
+        if db_type == "mysql" and "auto_increment" in extra.lower():
+            line += " AUTO_INCREMENT"
+        elif default is not None and str(default).strip() != "":
+            line += " DEFAULT " + _ddl_default_literal(default)
+        if db_type == "mysql" and col.get("comment"):
+            line += " COMMENT " + _ddl_str_literal(col["comment"])
+        lines.append(line)
+    pk = [i for i in indexes if str(i.get("is_primary")).lower() in ("1", "true", "yes", "y")]
+    pk.sort(key=lambda i: i.get("seq_in_index") or 0)
+    pk_cols = [i.get("column_name") for i in pk if i.get("column_name")]
+    if pk_cols:
+        quoted = ", ".join(_ddl_quote(c, db_type) for c in pk_cols)
+        if db_type == "mysql":
+            lines.append("  PRIMARY KEY (" + quoted + ")")
+        else:
+            lines.append("  CONSTRAINT pk_" + str(table) + " PRIMARY KEY (" + quoted + ")")
+    ddl = "CREATE TABLE " + _ddl_quote(table, db_type) + " (\n" + ",\n".join(lines) + "\n);"
+    if db_type != "mysql":
+        comments = [
+            "COMMENT ON COLUMN " + _ddl_quote(table, db_type) + "."
+            + _ddl_quote(c.get("field") or c.get("column_name") or "", db_type)
+            + " IS " + _ddl_str_literal(c["comment"]) + ";"
+            for c in columns if c.get("comment")
+        ]
+        if comments:
+            ddl += "\n" + "\n".join(comments)
+    return ddl
+
+
+def get_table_ddl(table_name: str, ds: Dict[str, str], default_db: str) -> Dict:
+    """Return a CREATE TABLE preview: native SHOW CREATE for MySQL, synthesized otherwise."""
+    db_type = ds.get("db_type", "").lower().strip()
+    info = get_table_schema(table_name, ds, default_db)
+    columns = info.get("columns") or []
+    indexes = info.get("indexes") or []
+    conn_db, real_table, _schema = _resolve_target(table_name, ds, default_db, db_type)
+    if db_type == "mysql":
+        conn = None
+        try:
+            conn = get_connection(ds, conn_db)
+            with safe_cursor(conn) as cursor:
+                cursor.execute("SHOW CREATE TABLE " + _ddl_quote(real_table, db_type))
+                row = cursor.fetchone()
+                ddl = None
+                if isinstance(row, dict):
+                    ddl = row.get("Create Table") or list(row.values())[-1]
+                elif row and len(row) > 1:
+                    ddl = row[1]
+                if ddl:
+                    return {"ddl": ddl, "dialect": db_type, "source": "native"}
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                put_connection(ds, conn, conn_db)
+    return {
+        "ddl": _synthesize_ddl(real_table, columns, indexes, db_type),
+        "dialect": db_type,
+        "source": "synthesized",
+    }
+
+
 # ------------------------------------------------------------------------------
 # 5. 表搜索功能（优化版 + 重试机制）
 # ------------------------------------------------------------------------------

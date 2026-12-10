@@ -161,6 +161,23 @@ def _make_pool_key(ds: Dict[str, str], target_db: str = None) -> str:
     return f"{typ}:{url}:{db_name}:{user}:{pwd_fp}"
 
 
+def pool_stats_for(ds: Dict[str, str], target_db: str = None) -> Dict[str, int]:
+    """Return idle/in-use connection counts for one datasource."""
+    key = _make_pool_key(ds, target_db)
+    with _lock:
+        idle = 1 if key in _pool else 0
+        in_use = int(_in_use.get(key, 0))
+    return {"idle": idle, "in_use": in_use, "total": idle + in_use}
+
+
+def pool_stats() -> Dict[str, int]:
+    """Return aggregate connection pool statistics."""
+    with _lock:
+        idle = len(_pool)
+        in_use = sum(_in_use.values())
+    return {"idle": idle, "in_use": in_use, "total": idle + in_use, "max_size": MAX_POOL_SIZE}
+
+
 def _evict_lru_locked() -> None:
     """池满时踢掉最久未使用的连接（调用方必须已持有 _lock）。
 

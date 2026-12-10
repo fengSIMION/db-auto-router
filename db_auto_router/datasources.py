@@ -27,7 +27,9 @@ from .config import (CFG_MODE, SQLITE_DB_PATH, CONFIG_PROBE_TTL,
                      CFG_HOST, CFG_PORT, CFG_USER, CFG_PWD, CFG_DB,
                      CONNECT_TIMEOUT, READ_TIMEOUT, MAX_RETRY_COUNT, RETRY_DELAY)
 from .errutil import is_transient_error, safe_close
+from .drivers import connect_mysql
 from .logcfg import logger
+from .secrets_store import unprotect_secret
 from .util import normalize_path
 from . import workspace  # 通过属性访问 _workspace_dir（global 重绑定，禁止 from-import）
 
@@ -264,7 +266,7 @@ def _load_datasources_sqlite(current_dir_normalized: str) -> Dict[str, Any]:
     try:
         # 精确匹配：与 MySQL 分支同一条 SQL（REPLACE 归一化反斜杠；占位符 %s→?）
         rows = conn.execute(
-            """SELECT db_code, db_type, conn_url, db_user, db_password, db_schema, is_default, write_confirm
+            """SELECT dir_path, db_name, db_code, db_type, conn_url, db_user, db_password, db_schema, is_default, write_confirm
                FROM mcp_datasource_config
                WHERE REPLACE(dir_path, ?, '/') = ?
                ORDER BY is_default DESC, db_code""",
@@ -276,7 +278,7 @@ def _load_datasources_sqlite(current_dir_normalized: str) -> Dict[str, Any]:
             # 兜底：dir_path='*' 或空串的行作为任意目录默认数据源
             placeholders = ", ".join(["?"] * len(_FALLBACK_DIR_PATHS))
             rows = conn.execute(
-                f"""SELECT db_code, db_type, conn_url, db_user, db_password, db_schema, is_default, write_confirm
+                f"""SELECT dir_path, db_name, db_code, db_type, conn_url, db_user, db_password, db_schema, is_default, write_confirm
                     FROM mcp_datasource_config
                     WHERE dir_path IN ({placeholders})
                     ORDER BY is_default DESC, db_code""",
@@ -288,13 +290,15 @@ def _load_datasources_sqlite(current_dir_normalized: str) -> Dict[str, Any]:
 
         sources: Dict[str, Any] = {}
         default_db_code = None
-        for db_code, db_type, conn_url, db_user, db_password, db_schema, is_default, write_confirm in rows:
+        for dir_path, db_name, db_code, db_type, conn_url, db_user, db_password, db_schema, is_default, write_confirm in rows:
             sources[db_code] = {
                 "db_code": db_code,
+                "project_name": db_name or db_code,
+                "workspace_dir": dir_path or "",
                 "db_type": db_type,
                 "conn_url": conn_url,
                 "db_user": db_user,
-                "db_password": db_password,
+                "db_password": unprotect_secret(db_password),
                 "db_schema": db_schema,
                 "is_default": is_default or 0,
                 # v4.6：写操作人工审核开关。None（老行显式插了 NULL）按 1=需审核——安全默认
@@ -376,8 +380,7 @@ def _mysql_probe_version(use_cache: bool = True) -> Optional[int]:
 def _mysql_probe_version_uncached() -> Optional[int]:
     """真正连配置库读版本号（无缓存）。"""
     try:
-        import mysql.connector  # 懒加载：sqlite 用户无需安装
-        conn = mysql.connector.connect(
+        conn = connect_mysql(
             host=CFG_HOST, port=CFG_PORT, user=CFG_USER, password=CFG_PWD,
             database=CFG_DB, charset='utf8mb4',
             connect_timeout=CONNECT_TIMEOUT, autocommit=True)
@@ -421,8 +424,7 @@ def bump_mysql_config_version() -> Optional[str]:
     才发现变更。
     """
     try:
-        import mysql.connector
-        conn = mysql.connector.connect(
+        conn = connect_mysql(
             host=CFG_HOST, port=CFG_PORT, user=CFG_USER, password=CFG_PWD,
             database=CFG_DB, charset='utf8mb4',
             connect_timeout=CONNECT_TIMEOUT, autocommit=True)
@@ -464,7 +466,7 @@ CREATE TABLE IF NOT EXISTS mcp_datasource_config (
   db_type       varchar(32)  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '数据库类型',
   conn_url      varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '数据库ip+端口',
   db_user       varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '登录用户名',
-  db_password   varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '登录密码',
+  db_password   varchar(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '登录密码（Windows DPAPI 加密）',
   db_schema     varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL COMMENT 'PG/GaussDB的schema或Oracle/达梦的owner；MySQL留空(库名取db_code)',
   write_confirm tinyint(4) NULL DEFAULT 1 COMMENT '写操作是否需人工审核：0-否(开发库免确认)，1-是',
   is_default    tinyint(4) NULL DEFAULT 0 COMMENT '是否默认数据源：0-否，1-是',
@@ -482,6 +484,31 @@ _MYSQL_META_DDL = (
 )
 
 
+def ensure_mysql_password_column(conn) -> None:
+    """Widen the MySQL password column so DPAPI ciphertext is never truncated."""
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mcp_datasource_config' "
+            "AND COLUMN_NAME = 'db_password'"
+        )
+        row = cur.fetchone()
+        if not row or row[0] is None:
+            return
+        if int(row[0]) >= 1024:
+            return
+        cur.execute(
+            "ALTER TABLE mcp_datasource_config MODIFY db_password "
+            "VARCHAR(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci "
+            "NOT NULL COMMENT '登录密码（Windows DPAPI 加密）'"
+        )
+        conn.commit()
+        logger.info("MySQL 配置库已自动升级：db_password 扩容至 varchar(1024)")
+    finally:
+        cur.close()
+
+
 def ensure_mysql_config_schema(conn) -> None:
     """在已连接到 mcp 配置库的连接上幂等创建配置表（mcp_datasource_config + mcp_config_meta）。
 
@@ -494,6 +521,7 @@ def ensure_mysql_config_schema(conn) -> None:
         cur.execute(_MYSQL_META_DDL)
         cur.execute("INSERT IGNORE INTO mcp_config_meta (id, version) VALUES (1, 1)")
         cur.execute(_MYSQL_DATASOURCE_DDL)
+        ensure_mysql_password_column(conn)
         conn.commit()
     finally:
         cur.close()
@@ -557,8 +585,7 @@ def load_datasources(force_refresh: bool = False) -> Dict[str, Any]:
 
     while retry_count < MAX_RETRY_COUNT:
         try:
-            import mysql.connector  # v4.1 懒加载：sqlite/非 mysql 用户无需安装此驱动
-            cfg_conn = mysql.connector.connect(
+            cfg_conn = connect_mysql(
                 host=CFG_HOST,
                 port=CFG_PORT,
                 user=CFG_USER,
@@ -578,7 +605,7 @@ def load_datasources(force_refresh: bool = False) -> Dict[str, Any]:
             # （db_schema=None→方言默认 schema；write_confirm=None→需人工审核）。
             optional_cols = [c for c in ("db_schema", "write_confirm")
                              if mysql_config_has_column(cfg_conn, c)]
-            select_cols = "db_code, db_type, conn_url, db_user, db_password"
+            select_cols = "dir_path, db_name, db_code, db_type, conn_url, db_user, db_password"
             if optional_cols:
                 select_cols += ", " + ", ".join(optional_cols)
             select_cols += ", is_default"
@@ -631,10 +658,12 @@ def load_datasources(force_refresh: bool = False) -> Dict[str, Any]:
                 db_code = row["db_code"]
                 sources[db_code] = {
                     "db_code": db_code,
+                    "project_name": row.get("db_name") or db_code,
+                    "workspace_dir": row.get("dir_path") or "",
                     "db_type": row["db_type"],
                     "conn_url": row["conn_url"],
                     "db_user": row["db_user"],
-                    "db_password": row["db_password"],
+                    "db_password": unprotect_secret(row["db_password"]),
                     "db_schema": row.get("db_schema"),
                     "is_default": row.get("is_default", 0),
                     # v4.6：写操作人工审核开关。缺列/老行 NULL 按 1=需审核——安全默认，

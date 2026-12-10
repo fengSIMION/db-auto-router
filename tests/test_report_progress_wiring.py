@@ -75,3 +75,55 @@ def test_export_wires_progress_reporter_from_ctx(wired, monkeypatch, tmp_path):
 
     assert seen["report_coro"] == ctx.report_progress
     assert callable(eng["progress_cb"])
+
+
+def test_query_passes_query_id_to_engine(wired, monkeypatch):
+    seen = {}
+
+    def fake_engine(sql, ds, db, **kwargs):
+        seen["query_id"] = kwargs.get("query_id")
+        return {"data": [], "total_rows": 0, "dialect": "postgres"}
+
+    monkeypatch.setattr(tools, "execute_read_only_query", fake_engine)
+
+    asyncio.run(tools.query("SELECT 1", query_id="q-1"))
+
+    assert seen["query_id"] == "q-1"
+
+
+def test_export_csv_background_returns_job_id(wired, monkeypatch, tmp_path):
+    monkeypatch.setattr(tools, "export_csv_impl", lambda *args, **kwargs: {
+        "success": True, "rows_exported": 0, "file_path": args[1],
+        "columns": [], "truncated": False, "execution_time_ms": 0,
+        "dialect": "postgres",
+    })
+
+    result = asyncio.run(tools.export_csv("SELECT 1", str(tmp_path / "o.csv"), background=True))
+
+    assert result["job_id"]
+    assert result["status"] == "queued"
+
+
+def test_import_csv_background_returns_job_id(wired, monkeypatch, tmp_path):
+    monkeypatch.setattr(tools, "_confirm_write_if_needed", lambda *args, **kwargs: asyncio.sleep(0))
+    monkeypatch.setattr(tools, "import_csv_impl", lambda *args, **kwargs: {
+        "success": True, "rows_inserted": 0, "execution_time_ms": 0,
+    })
+
+    result = asyncio.run(tools.import_csv(str(tmp_path / "in.csv"), "demo", background=True))
+
+    assert result["job_id"]
+    assert result["status"] == "queued"
+
+
+def test_dump_database_background_returns_job_id(wired, monkeypatch, tmp_path):
+    monkeypatch.setattr(tools, "_confirm_write_if_needed", lambda *args, **kwargs: asyncio.sleep(0))
+    monkeypatch.setattr(tools.dump_module, "dump_database", lambda *args, **kwargs: {
+        "file_path": str(tmp_path / "dump.sql"), "size_bytes": 0,
+        "table_count": 0, "duration_sec": 0,
+    })
+
+    result = asyncio.run(tools.dump_database("x", str(tmp_path / "dump.sql"), background=True))
+
+    assert result["job_id"]
+    assert result["status"] == "queued"

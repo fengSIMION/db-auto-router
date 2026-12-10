@@ -10,8 +10,18 @@ docs/superpowers/
 # 运行时数据（含密码与审计日志，禁止入库）
 data/
 logs/
+datasources.db
+ui-theme.json
+datasource-health.json
 *.db-wal
 *.db-shm
 
+# 打包产物
+build/
+dist/
+
 # 备份
 *.bak-*
+
+# IDE 本机配置
+.idea/

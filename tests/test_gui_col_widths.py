@@ -129,6 +129,14 @@ def test_pad_floor_covers_cell_inset(host):
         "PAD_CHOICES 必须从宽到紧——_autofit 取第一个能让总宽塞进可视区的")
 
 
+def test_project_bar_width_is_excluded_from_business_column_space():
+    from pathlib import Path
+
+    assert GUI.PROJECT_BAR_WIDTH == 8
+    source = Path("tools/manage_datasources_gui.py").read_text(encoding="utf-8")
+    assert "avail = self.tree.winfo_width() - self._border - PROJECT_BAR_WIDTH" in source
+
+
 def test_text_width_cache_is_keyed_by_font_not_just_text(host):
     """缓存 key 必须带字体：同一段文本用两种字体量过，第二次不能命中第一次的值。"""
     a = host._text_width(LONG_DIR, host._f_cell)

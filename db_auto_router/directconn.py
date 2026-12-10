@@ -13,7 +13,7 @@ import time
 from typing import Dict, Optional
 
 from .config import CONNECT_TIMEOUT, READ_TIMEOUT
-from .drivers import get_driver
+from .drivers import connect_mysql, get_driver
 from .errors import ToolFailure
 from .logcfg import logger
 from .util import parse_mysql_url
@@ -128,14 +128,12 @@ def _build_connection(
 
     if typ == "mysql":
         params = parse_mysql_url(url)
-        driver = get_driver("mysql")  # v4.1 懒加载（sqlite 配置库模式下可能未装）
-        kwargs = dict(
+        return connect_mysql(
             host=params["host"], port=params["port"], user=user, password=pwd,
             database=db_name, charset='utf8mb4',
             connect_timeout=CONNECT_TIMEOUT, read_timeout=effective_stmt_timeout,
             autocommit=autocommit,
         )
-        return driver.connect(**kwargs)
 
     if typ == "dm":
         dm_python = get_driver("dm")

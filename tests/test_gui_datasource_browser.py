@@ -160,6 +160,7 @@ def test_browser_window_constructs_without_database(monkeypatch, tk_root):
     )
 
     assert win.title() == "业务表信息"
+    assert win.cget("bg").lower() == GUI.THEME["canvas"].lower()
     assert loaded == ["%"]
     assert win.table_tree["columns"] == ("__row__", "table_name", "table_comment")
     assert [win.notebook.tab(tab, "text") for tab in win.notebook.tabs()] == [
@@ -481,6 +482,53 @@ def test_apply_query_result_preserves_sql_alias(monkeypatch, tk_root):
     win.destroy()
 
 
+def test_apply_query_result_empty_does_not_show_row_number(monkeypatch, tk_root):
+    monkeypatch.setattr(
+        GUI.DataSourceBrowserWindow,
+        "_load_tables",
+        lambda self, keyword="%": None,
+    )
+    win = GUI.DataSourceBrowserWindow(
+        tk_root, {"db_type": "mysql", "conn_url": "127.0.0.1:3306"}, "demo"
+    )
+
+    win._apply_query_result({
+        "data": [],
+        "columns": ["id", "name"],
+        "total_rows": 0,
+        "execution_time_ms": 1,
+    })
+
+    assert win.query_tree["columns"] == ("id", "name")
+    assert "__row__" not in win.query_tree["columns"]
+    assert win.query_tree.get_children() == ()
+    assert win.query_tree.heading("id", "text") == "id"
+    assert win.query_tree.heading("name", "text") == "name"
+    assert win.query_status.cget("text").startswith("0 行")
+    win.destroy()
+
+
+def test_apply_query_result_empty_without_columns_has_no_headings(monkeypatch, tk_root):
+    monkeypatch.setattr(
+        GUI.DataSourceBrowserWindow,
+        "_load_tables",
+        lambda self, keyword="%": None,
+    )
+    win = GUI.DataSourceBrowserWindow(
+        tk_root, {"db_type": "mysql", "conn_url": "127.0.0.1:3306"}, "demo"
+    )
+
+    win._apply_query_result({
+        "data": [],
+        "total_rows": 0,
+        "execution_time_ms": 1,
+    })
+
+    assert not win.query_tree["columns"]
+    assert win.query_tree.get_children() == ()
+    win.destroy()
+
+
 def test_result_tree_has_row_numbers_zebra_tags_and_null_text(monkeypatch, tk_root):
     monkeypatch.setattr(
         GUI.DataSourceBrowserWindow,
@@ -660,7 +708,7 @@ def test_result_tree_uses_readable_zebra_style(monkeypatch, tk_root):
 
     assert str(win.preview_tree["style"]) == GUI._RESULT_STYLE
     assert ttk.Style(win.preview_tree).lookup(GUI._RESULT_STYLE, "rowheight") == 30
-    assert str(win.preview_tree.tag_configure("even", "background")).lower() == "#e6edf7"
+    assert str(win.preview_tree.tag_configure("even", "background")).lower() == "#f8fafc"
     assert str(win.preview_tree.tag_configure("null", "foreground")).lower() == "#64748b"
     win.destroy()
 
@@ -809,3 +857,166 @@ def test_app_on_browse_builds_datasource_and_opens_window(monkeypatch):
         },
         "demo_db",
     )]
+
+
+def test_app_on_add_shows_success_prompt(monkeypatch):
+    from types import SimpleNamespace
+
+    events = []
+    saved = []
+
+    class FakeDialog:
+        def __init__(self, master, title, backend, vals):
+            self.result = {"code": "demo_db", "url": "127.0.0.1:3306", "user": "root"}
+
+    def save_row(key, vals):
+        saved.append((key, vals))
+        return True, "ok"
+
+    backend = SimpleNamespace(
+        save_row=save_row,
+        bump_version=lambda: events.append("bump"),
+    )
+    app = SimpleNamespace(
+        backend=backend,
+        reload=lambda: events.append("reload"),
+    )
+    monkeypatch.setattr(GUI, "RecordDialog", FakeDialog)
+    monkeypatch.setattr(
+        GUI.messagebox,
+        "showinfo",
+        lambda title, message, parent: events.append(("info", title, message, parent)),
+    )
+
+    GUI.App.on_add(app)
+
+    assert saved[0][0] is None
+    assert saved[0][1]["code"] == "demo_db"
+    assert [event for event in events if event in ("bump", "reload")] == ["bump", "reload"]
+    infos = [event for event in events if isinstance(event, tuple) and event[0] == "info"]
+    assert len(infos) == 1
+    assert infos[0][1] == "添加成功"
+    assert infos[0][3] is app
+
+
+def test_app_on_edit_shows_success_prompt(monkeypatch):
+    from types import SimpleNamespace
+
+    events = []
+    saved = []
+    row = ("D:/work", "Demo", "demo_db", "mysql", "127.0.0.1:3306",
+           "root", "", 1, 1)
+
+    class FakeDialog:
+        def __init__(self, master, title, backend, vals):
+            self.result = {"code": "demo_db", "url": "127.0.0.1:3307", "user": "root"}
+
+    def save_row(key, vals):
+        saved.append((key, vals))
+        return True, "ok"
+
+    backend = SimpleNamespace(
+        fetch_pwd=lambda _dir, _code: "secret",
+        save_row=save_row,
+        bump_version=lambda: events.append("bump"),
+    )
+    app = SimpleNamespace(
+        backend=backend,
+        _sel=lambda: row,
+        reload=lambda: events.append("reload"),
+    )
+    monkeypatch.setattr(GUI, "RecordDialog", FakeDialog)
+    monkeypatch.setattr(
+        GUI.messagebox,
+        "showinfo",
+        lambda title, message, parent: events.append(("info", title, message, parent)),
+    )
+
+    GUI.App.on_edit(app)
+
+    assert saved[0][0] == ("D:/work", "demo_db")
+    assert saved[0][1]["url"] == "127.0.0.1:3307"
+    assert [event for event in events if event in ("bump", "reload")] == ["bump", "reload"]
+    infos = [event for event in events if isinstance(event, tuple) and event[0] == "info"]
+    assert len(infos) == 1
+    assert infos[0][1] == "修改成功"
+    assert infos[0][3] is app
+
+
+def test_app_on_add_failure_does_not_show_success_prompt(monkeypatch):
+    from types import SimpleNamespace
+
+    results = iter([
+        {"code": "demo_db", "url": "127.0.0.1:3306", "user": "root"},
+        None,
+    ])
+    infos = []
+    errors = []
+
+    class FakeDialog:
+        def __init__(self, master, title, backend, vals):
+            self.result = next(results)
+
+    app = SimpleNamespace(
+        backend=SimpleNamespace(save_row=lambda _key, _vals: (False, "duplicate")),
+        reload=lambda: None,
+    )
+    monkeypatch.setattr(GUI, "RecordDialog", FakeDialog)
+    monkeypatch.setattr(
+        GUI.messagebox,
+        "showinfo",
+        lambda title, message, parent: infos.append((title, message, parent)),
+    )
+    monkeypatch.setattr(
+        GUI.messagebox,
+        "showerror",
+        lambda title, message, parent: errors.append((title, message, parent)),
+    )
+
+    GUI.App.on_add(app)
+
+    assert infos == []
+    assert errors == [("添加失败", "duplicate", app)]
+
+
+def test_app_on_edit_failure_does_not_show_success_prompt(monkeypatch):
+    from types import SimpleNamespace
+
+    results = iter([
+        {"code": "demo_db", "url": "127.0.0.1:3307", "user": "root"},
+        None,
+    ])
+    infos = []
+    errors = []
+    row = ("D:/work", "Demo", "demo_db", "mysql", "127.0.0.1:3306",
+           "root", "", 1, 1)
+
+    class FakeDialog:
+        def __init__(self, master, title, backend, vals):
+            self.result = next(results)
+
+    backend = SimpleNamespace(
+        fetch_pwd=lambda _dir, _code: "secret",
+        save_row=lambda _key, _vals: (False, "duplicate"),
+    )
+    app = SimpleNamespace(
+        backend=backend,
+        _sel=lambda: row,
+        reload=lambda: None,
+    )
+    monkeypatch.setattr(GUI, "RecordDialog", FakeDialog)
+    monkeypatch.setattr(
+        GUI.messagebox,
+        "showinfo",
+        lambda title, message, parent: infos.append((title, message, parent)),
+    )
+    monkeypatch.setattr(
+        GUI.messagebox,
+        "showerror",
+        lambda title, message, parent: errors.append((title, message, parent)),
+    )
+
+    GUI.App.on_edit(app)
+
+    assert infos == []
+    assert errors == [("保存失败", "duplicate", app)]

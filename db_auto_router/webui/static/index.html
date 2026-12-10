@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DataPilot · MCP 数据源控制台</title>
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem("datapilot-theme") || "system";
+        var dark = stored === "dark" || (stored === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand"><span class="brand-mark"></span><span>DataPilot</span><small>MCP 数据源控制台</small></div>
+    <div class="header-actions">
+      <label class="theme-field">外观<select id="theme-select"><option value="system">跟随系统</option><option value="dark">墨黑</option><option value="light">瓷白</option></select></label>
+      <button id="open-audit">审计日志</button>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <section class="toolbar card" id="toolbar" aria-label="数据源操作与筛选">
+      <div class="toolbar-actions" id="toolbar-actions"></div>
+      <div class="filter-bar" id="filter-bar" aria-label="数据源筛选">
+        <label class="filter-field"><span>工作空间</span><select id="filter-workspace"><option value="">全部</option></select></label>
+        <label class="filter-field filter-keyword"><span>关键词</span><input id="filter-keyword" type="search" placeholder="项目名称 / 数据库名称 / 地址 / 用户"></label>
+        <label class="filter-field"><span>类型</span><select id="filter-type"><option value="">全部</option><option value="mysql">mysql</option><option value="dm">dm</option><option value="postgres">postgres</option><option value="gaussdb">gaussdb</option><option value="oracle">oracle</option></select></label>
+        <label class="filter-check"><input id="filter-default" type="checkbox">仅默认</label>
+        <label class="filter-check"><input id="filter-confirm" type="checkbox">仅需审核</label>
+        <button id="test-all" class="filter-clear">测试全部连接</button>
+        <button id="clear-filters" class="filter-clear">清空</button>
+      </div>
+    </section>
+    <section id="health-summary" class="health-summary card" aria-label="连接健康看板"></section>
+    <section class="table-card card">
+      <div class="table-scroll">
+        <table id="datasource-table">
+          <colgroup>
+            <col>
+            <col>
+            <col>
+            <col>
+            <col>
+            <col>
+            <col>
+            <col>
+            <col>
+          </colgroup>
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="empty-state" id="empty-state" hidden>暂无数据源，请点击“添加”注册第一个数据源。</div>
+    </section>
+  </main>
+
+  <footer class="status-bar" id="status-bar">就绪</footer>
+
+  <dialog id="datasource-dialog" class="form-dialog"></dialog>
+  <dialog id="browser-dialog" class="browser-dialog"></dialog>
+  <dialog id="audit-dialog" class="audit-dialog"></dialog>
+  <dialog id="delete-dialog" class="confirm-dialog"></dialog>
+  <div id="toast-root" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

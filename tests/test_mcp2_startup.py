@@ -46,8 +46,9 @@ expected = sorted([
     "get_schema_info", "begin_transaction", "commit_transaction", "rollback_transaction",
     "list_transactions", "extend_transaction", "export_csv", "import_csv",
     "dump_database", "query_audit_log", "explain_query", "slow_queries", "db_health",
+    "get_job_status", "list_jobs", "cancel_job", "list_active_queries", "cancel_query",
 ])
-chk("18 个工具全部注册", names == expected, "→ %d 个: %s" % (len(names), names))
+chk("23 个工具全部注册", names == expected, "→ %d 个: %s" % (len(names), names))
 for file_tool in ("export_csv", "dump_database"):
     ann = by_name[file_tool].annotations
     chk(f"{file_tool} 标注本地文件写入风险",

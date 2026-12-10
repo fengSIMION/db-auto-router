@@ -1,7 +1,7 @@
 ﻿# -*- coding: utf-8 -*-
 <#
 .SYNOPSIS
-    在本机生成「数据源管理.lnk」（默认放桌面）
+    在本机生成「DataPilot.lnk」（默认放桌面）
 
 .DESCRIPTION
     为什么需要这个脚本：
@@ -24,14 +24,15 @@
 
 [CmdletBinding()]
 param(
-    [string]$Path = ""
+    [string]$Path = "",
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
 
 # ---- 定位项目根：本脚本在 <root>\tools\ 下 ----
 $proj = Split-Path -Parent $PSScriptRoot
-if (-not (Test-Path (Join-Path $proj "tools\manage_datasources_gui.py"))) {
+if (-not (Test-Path (Join-Path $proj "tools\webui_app.py"))) {
     Write-Host "[错误] 找不到 tools\manage_datasources_gui.py，项目根解析失败：$proj" -ForegroundColor Red
     exit 1
 }
@@ -68,7 +69,7 @@ if (-not $pyw) {
 Write-Host "pythonw : $pyw"
 
 # ---- 图标：用项目自带的，没有再退回 pythonw 自己的 ----
-$ico = Join-Path $proj "tools\datasource_manager.ico"
+$ico = Join-Path $proj "tools\mcp-app-icon.ico"
 if (-not (Test-Path $ico)) { $ico = $pyw }
 Write-Host "icon    : $ico"
 
@@ -76,17 +77,28 @@ Write-Host "icon    : $ico"
 if (-not $Path) {
     $desktop = [Environment]::GetFolderPath("Desktop")
     if (-not $desktop) { $desktop = $env:USERPROFILE }
-    $Path = Join-Path $desktop "数据源管理.lnk"
+    $Path = Join-Path $desktop "DataPilot.lnk"
 }
 
 # ---- 生成 ----
 $sh = New-Object -ComObject WScript.Shell
+
+# 守卫：已有快捷方式若指向打包版 DataPilot.exe，则保留不覆写。
+# 避免源码 BAT 把桌面图标劫持回 pythonw（无缓存、启动慢）。
+if (-not $Force -and (Test-Path $Path)) {
+    $existing = $sh.CreateShortcut($Path)
+    $leaf = [System.IO.Path]::GetFileName($existing.TargetPath)
+    if ($leaf -ieq "DataPilot.exe") {
+        Write-Host "快捷方式已指向打包版 DataPilot.exe，保留不覆写（-Force 可强制）。"
+        exit 0
+    }
+}
 $lnk = $sh.CreateShortcut($Path)
 $lnk.TargetPath        = $pyw
-$lnk.Arguments        = "tools\manage_datasources_gui.py"
+$lnk.Arguments        = "tools\webui_app.py --desktop"
 $lnk.WorkingDirectory = $proj
 $lnk.IconLocation     = "$ico,0"
-$lnk.Description      = "db-auto-router 数据源管理"
+$lnk.Description      = "DataPilot · MCP 数据源控制台"
 $lnk.WindowStyle      = 1
 $lnk.Save()
 

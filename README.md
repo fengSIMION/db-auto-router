@@ -2,14 +2,14 @@
 
 **多数据源 SQL 查询路由 MCP Server**
 
-让 AI 客户端按当前工作空间自动连接正确的数据库。一个文件夹、五种方言、十八个工具——查询只读、写操作必须经人确认、全程可审计。
+让 AI 客户端按当前工作空间自动连接正确的数据库。一个文件夹、五种方言、二十三个工具——查询只读、写操作必须经人确认、全程可审计。
 
 <div align="center">
 
 ![Python](https://img.shields.io/badge/Python-%E2%89%A53.10-3776AB?logo=python&logoColor=white)
 ![MCP SDK](https://img.shields.io/badge/MCP%20SDK-2.x-5A3E85)
 ![Platform](https://img.shields.io/badge/平台-Windows%20%2F%20macOS%20%2F%20Linux-lightgrey)
-![Tools](https://img.shields.io/badge/MCP%20%E5%B7%A5%E5%85%B7-18-2F6FDB)
+![Tools](https://img.shields.io/badge/MCP%20%E5%B7%A5%E5%85%B7-23-2F6FDB)
 ![Dialects](https://img.shields.io/badge/%E6%96%B9%E8%A8%80-5-1E6B3A)
 ![Version](https://img.shields.io/badge/version-5.0.0-8A6100)
 
@@ -21,6 +21,7 @@
 - [工作原理](#工作原理)
 - [设计原则](#设计原则)
 - [环境要求](#环境要求)
+- [双模式单文件 EXE（推荐分发）](#双模式单文件-exe推荐分发)
 - [快速开始](#快速开始)
 - [数据源配置](#数据源配置)
 - [工具一览](#工具一览)
@@ -35,12 +36,13 @@
 
 - **按工作空间自动路由**——在哪个目录开会话，就连哪个库；`dir_path='*'` 一行配置即可兜底所有工作空间
 - **五种方言**——MySQL / 达梦(DM) / PostgreSQL / GaussDB(华为高斯) / Oracle，驱动全部懒加载，用哪个装哪个
-- **十八个工具**——查询 / 写入 / 事务 / 表结构内省 / CSV 导入导出 / 整库导出 / 执行计划诊断 / 慢查询 / 索引卫生 / 审计追溯
+- **二十三个工具**——查询 / 写入 / 事务 / 表结构内省 / CSV 导入导出 / 整库导出 / 执行计划诊断 / 慢查询 / 索引卫生 / 审计追溯 / 后台任务 / 查询取消
 - **写操作服务端拦截**——`execute` / `import_csv` / `dump_database` 执行前弹出原生确认窗并附影响行数预估，**模型无法绕过**
 - **只读通道三层防线**——正则、AST、数据库只读状态逐层校验，任一层不可用时如实降级并标注，不假装安全
 - **全量审计**——每条 SQL 按天落 JSON 日志，事后可查"到底执行了什么"
 - **低门槛起步**——SQLite 配置库无需额外数据库服务；首次运行 BAT 自动检查并可安装 Python 依赖
 - **可视化配置**——自带数据源管理 GUI（列宽自适应、同项目同色、测试连接、保存前预检），也提供命令行等价入口
+- **连接健康看板**——展示最近测试时间、延迟、服务器版本、最后错误和连接池占用，支持一键测试全部连接
 
 ## 工作原理
 
@@ -64,6 +66,8 @@
 ```
 
 配置存放在 SQLite 文件或独立 MySQL 配置库中（`.env` 一键切换）。外部工具修改配置后，MCP 通过文件 mtime 或配置版本号在秒级自动感知，无需重启。
+
+> 仓库自带 [`.env`](.env)，包含全部配置项与逐项说明。克隆后按需修改即可（MySQL 模式需将 `MCP_CONFIG_PASSWORD` 改为你的配置库密码）。
 
 ## 设计原则
 
@@ -98,16 +102,170 @@ pip install oracledb                   # 查 Oracle
 
 > 驱动全部懒加载：缺失时报错信息会带上对应的 pip 安装命令。
 
+## 双模式单文件 EXE（推荐分发）
+
+### 构建
+
+**推荐使用缓存版**：仍只生成一个 `DataPilot.exe`，第一次双击自动解压到本机缓存，后续直接复用。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_cached_exe.ps1
+```
+
+也可以双击 `packaging\build_cached_exe.bat`。
+
+传统的标准单文件版仍保留，适合每次启动都解压到临时目录的场景：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_exe.ps1
+```
+
+脚本分工：
+
+- `build_cached_exe.bat` / `build_cached_exe.ps1`：构建“单文件 + 持久缓存”版
+- `build_exe.bat` / `build_exe.ps1`：构建标准 PyInstaller 单文件版
+- `data-pilot.spec`：PyInstaller 打包配置，支持 `onefile` 和 `onedir` 两种布局
+- `cache_launcher.cs`：缓存启动器，负责首次解压、内容哈希校验、并发锁、单实例和子进程启动
+- `native_webview_host.cs`：C# 原生 WebView2 窗口宿主，不再经过 pythonnet/pywebview 窗口桥
+- `build_cached_package.py`：编译 WebView2 宿主，将目录版和 SDK 压缩/嵌入缓存启动器
+- `build/`：PyInstaller 构建中间文件，每次构建会重新生成，不需要分发
+
+缓存版生成文件：
+
+```text
+packaging/dist/SQLite-v5.0.0-cached/DataPilot.exe
+packaging/dist/MySQL-v5.0.0-cached/DataPilot.exe
+```
+
+每次构建都会读取 `db_auto_router/config.py` 中的 `MCP_SERVER_INFO.version`，同一版本重复构建会追加 `-2`、`-3`，不会覆盖旧版本。
+
+构建脚本会：
+
+- 检查并自动安装 PyInstaller（如未安装）
+- 检查 MySQL、达梦、PostgreSQL/GaussDB、Oracle 四种驱动是否已安装
+- 检查内置 `mysqldump.exe` 和 `pg_dump.exe` 是否存在且可运行
+- 只打包程序代码、Web UI 静态资源、图标、脱敏构建模式和内置 MySQL/PostgreSQL 客户端工具
+- **明确排除 `data/`、`logs/`、`.env`**，不会把本地配置库、密码或审计日志打进 EXE
+- 构建完成后检查包内容，发现禁止打包的文件即失败
+
+修改源码后重新运行 `packaging\build_cached_exe.bat` 即可重新生成缓存版 EXE。
+
+### 运行与分发
+
+| 方式 | 命令 | 用途 |
+|---|---|---|
+| 桌面客户端 | 双击 `DataPilot.exe` | 打开 DataPilot 数据源管理窗口 |
+| MCP 服务 | `DataPilot.exe --mcp` | 通过 stdio 启动 MCP Server |
+
+分发时只需复制目标模式版本目录中的 `DataPilot.exe`，例如 `packaging\dist\SQLite-v5.0.0-cached\DataPilot.exe`。目标电脑无需安装 Python、MCP SDK、MySQL Client 或 PostgreSQL Client；GUI 需要 WebView2 Runtime（Windows 10/11 通常已自带，缺失时需安装 Microsoft Edge WebView2 Runtime）。
+
+缓存版行为：
+
+- 第一次启动将内嵌程序解压到 `%LOCALAPPDATA%\DataPilot\cache\<内容哈希>\`
+- 后续启动校验缓存完整后直接运行，不再重复解压
+- GUI 使用 C# 原生 WinForms + WebView2 窗口，不再经过 pythonnet/pywebview 窗口桥
+- 双击后先立即显示原生窗口和加载页，Python 本地服务在后台就绪后自动打开 DataPilot 页面
+- 更新 EXE 后内容哈希变化，会自动使用新缓存，不影响旧版本
+- `datasources.db`、`.env`、`logs/`、`datasource-health.json` 仍写在**原 EXE 所在目录**，不会写进缓存
+- 删除 `%LOCALAPPDATA%\DataPilot\cache\` 可强制下次重新解压
+
+> 标准单文件版每次启动都会由 PyInstaller 解压运行库到临时目录；缓存版只解压一次。当前构建已排除 NumPy、Pillow、pytest、setuptools 和未使用的 MySQL C 扩展，并启用字节码优化，以减少缓存体积。
+
+### 整库导出
+
+EXE 内置：
+
+- `mysqldump 10.13 Distrib 5.7.44 for Win64`
+- `pg_dump PostgreSQL 16.4 for Win64`
+
+`dump_database` 支持：
+
+| 数据源 | 调用工具 | 客户是否需安装客户端 |
+|---|---|---|
+| MySQL | 内置 `mysqldump` | 否 |
+| PostgreSQL | 内置 `pg_dump` | 否 |
+| GaussDB | 内置 `pg_dump`（兼容 PG 协议） | 否 |
+| 达梦 / Oracle | 暂不支持 | — |
+
+如果目标数据库版本较新或有特殊兼容要求，可用匹配版本替换 `packaging/vendor/mysql-client/mysqldump.exe` 或 `packaging/vendor/pg-client/pg_dump.exe` 后重新打包。
+
+### 首次运行
+
+EXE 启动时先检查 DataPilot GUI 单实例：
+
+- 如果源码 GUI 或其他 DataPilot EXE 已运行，直接恢复并聚焦已有窗口，然后当前进程退出
+- 已有实例时不会创建数据库、不会弹出 MySQL 配置窗口、不会修改桌面快捷方式
+- 只有没有实例时，才执行下面的首次运行初始化
+
+**SQLite 版：**
+
+- EXE 同目录没有 `datasources.db` 时创建空库
+- EXE 同目录已有 `datasources.db` 时直接复用现有数据库，不重建、不清空
+- 在桌面创建或更新 `DataPilot.lnk`
+- 直接打开 DataPilot 主界面，不生成 `.env`
+
+**MySQL 版：**
+
+- 首次双击且 EXE 同目录没有 `.env` 时弹出 MySQL 配置库连接窗口
+- 填写地址、端口、用户名、密码，配置库名固定为 `mcp`
+- 测试连接通过后保存，在 EXE 同目录生成最小 `.env`：
+
+```dotenv
+MCP_CONFIG_HOST="127.0.0.1"
+MCP_CONFIG_PORT=3306
+MCP_CONFIG_USER="root"
+MCP_CONFIG_PASSWORD="..."
+```
+
+- 不写入 `MCP_CONFIG_MODE` 和 `MCP_CONFIG_DATABASE`，分别由 EXE 内嵌模式和源码默认值决定
+- 已存在 `.env` 时不会覆盖
+
+SQLite 版的审计日志目录 `logs/` 位于 EXE 同目录，在产生审计记录时创建。所有可写文件都不会写入 PyInstaller 临时解压目录，请将 EXE 放在可写目录中。
+
+### MCP 客户端配置
+
+```json
+{
+  "mcpServers": {
+    "db-auto-router": {
+      "type": "stdio",
+      "command": "D:/tools/DataPilot.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+EXE 模式不需要配置 `PYTHONPATH`。SQLite 版与 MCP 共用 EXE 同目录的 `datasources.db`；MySQL 版与 MCP 共用 EXE 同目录的最小 `.env`。修改数据源后 MCP 通常会自动感知，也可调用 `refresh_datasources`。
+
+MySQL 版如果尚未双击完成配置，直接执行 `DataPilot.exe --mcp` 会向 stderr 输出明确错误并退出，不会弹窗口或污染 MCP stdout。
+
+### 源码模式
+
+保留原有源码启动方式：
+
+```powershell
+# 桌面客户端
+python tools/datapilot_app.py
+
+# MCP 服务
+python tools/datapilot_app.py --mcp
+```
+
+也可以继续使用 `start_datasource_manager.bat` 和 `python db_mcp_router.py`。
+
 ## 快速开始
 
 ### 1. 配置数据源
 
-双击 `start_datasource_manager.bat`（或 `python tools/manage_datasources_gui.py`），在图形界面中添加数据源：选择 `db_type`、填写 `conn_url`、用户名、密码，点击「测试连接」，保存。
+双击 `start_datasource_manager.bat`（或 `python tools/webui_app.py`），在 DataPilot 桌面控制台中添加数据源：选择 `db_type`、填写 `conn_url`、用户名、密码，点击「测试连接」，保存。
 
-- BAT 会先检查 Python ≥ 3.10、MCP SDK、dotenv、sqlglot，以及配置库中已有数据源对应的驱动；发现缺失项时列出清单并询问是否用当前 Python 自动安装，未经确认不会修改环境
+- BAT 会先检查 Python ≥ 3.10、MCP SDK、dotenv、sqlglot、FastAPI/uvicorn/pywebview，以及配置库中已有数据源对应的驱动；发现缺失项时列出清单并询问是否用当前 Python 自动安装，未经确认不会修改环境
 - 自动安装仅处理 Python 包，不安装数据库服务、达梦客户端、MySQL Client 或 `mysqldump`
+- DataPilot 使用本机 Edge WebView2 显示桌面窗口；本地 API 只监听 `127.0.0.1`，不暴露局域网
+- 如需回退旧版 Tk GUI，可运行 `python tools/webui_app.py --legacy`
 - 首次运行自动创建 `data/datasources.db` 空配置库
-- **首次双击后，桌面会自动出现「数据源管理.lnk」**——此后点击它启动更快；`.bat` 保留在文件夹内作为保底。更换机器拷贝文件夹后，首次双击即按新路径自动重建
+- **首次双击后，桌面会自动出现「DataPilot.lnk」**——此后点击它启动更快；`.bat` 保留在文件夹内作为保底。更换机器拷贝文件夹后，首次双击即按新路径自动重建
 - `dir_path` 填 `*` = 任意工作空间都能使用该数据源（只有一个项目时用这个即可）
 - **「复制」按钮**克隆一条数据源给另一个工作空间使用：工作空间路径自动追加 `_copy` 后缀，修改「地址」即可指向另一个库（源行为 `*` 兜底时后缀加在数据库名称上，并取消默认标记）
 - 也可以用 DB Browser (SQLite) 直接编辑，或 `python tools/manage_datasources.py add` 通过命令行添加
@@ -214,7 +372,7 @@ where python
 
 ## 工具一览
 
-共 **18 个工具**：
+共 **23 个工具**：
 
 | 工具 | 用途 | 写操作需确认 |
 |---|---|---|
@@ -231,11 +389,27 @@ where python
 | `extend_transaction` | 事务续期：重置空闲计时、提升阈值（只升不降） | — |
 | `export_csv` | 查询结果导 CSV（utf-8-sig，Excel 直接打开） | — |
 | `import_csv` | CSV 导入表（按表头映射列名，分批插入，失败整批回滚） | ✅ |
-| `dump_database` | 整库导出为 .sql（MySQL 走本机 `mysqldump`） | ✅ |
+| `dump_database` | 整库导出为 .sql（MySQL / PostgreSQL / GaussDB，EXE 使用内置客户端） | ✅ |
 | `query_audit_log` | 查询审计日志（按工具名 / 数据源 / 天数过滤） | — |
 | `explain_query` | 执行计划 + 自动诊断（全表扫描 / 索引未用 / filesort / 统计信息过期） | — |
 | `slow_queries` | 慢查询与正在执行的语句（覆盖程度随方言而异） | — |
 | `db_health` | 索引卫生检查（冗余 / 未用索引，只读诊断，绝不自动删） | — |
+| `get_job_status` | 查询后台 Job 状态、进度和结果 | — |
+| `list_jobs` | 列出当前进程的后台 Job | — |
+| `cancel_job` | 取消正在运行或排队的后台 Job | — |
+| `list_active_queries` | 列出正在执行的只读查询 | — |
+| `cancel_query` | 取消指定 `query_id` 的只读查询 | — |
+
+### 后台任务与查询取消
+
+`export_csv`、`import_csv`、`dump_database` 支持 `background=true`：
+
+1. 调用后立即返回 `job_id`
+2. 用 `get_job_status` 查询进度、状态和结果
+3. 用 `list_jobs` 查看全部后台任务
+4. 用 `cancel_job` 取消任务
+
+只读查询可传入自定义 `query_id`，然后通过 `list_active_queries` 查看、用 `cancel_query` 取消。MySQL、PostgreSQL、GaussDB 使用服务端取消；达梦暂不支持，Oracle 需要相应系统权限。
 
 事务默认空闲 600 秒自动回滚放锁（`MCP_TXN_IDLE_TIMEOUT` 可调）；后台每 5 秒检查一次，事务被访问时也会校验是否已过期。超时事务由后台清理线程回滚并释放连接；过期的 `txn_id` 无法通过继续执行语句续活，只能重新开启事务。
 
@@ -247,7 +421,7 @@ where python
 
 ### 审计日志
 
-每条 SQL 操作按天落一行 JSON 到 `logs/audit-YYYYMMDD.jsonl`：工具名、数据源、完整 SQL（截断至 4000 字符）、状态、耗时、影响行数。`MCP_AUDIT_LOG_DIR=off` 可关闭。
+每条 SQL 操作按天落一行 JSON 到 `logs/audit-YYYYMMDD.jsonl`：项目名称、工作空间、工具名、数据源、完整 SQL（截断至 4000 字符）、状态、耗时、影响行数。`MCP_AUDIT_LOG_DIR=off` 可关闭。DataPilot 桌面界面右上角提供“审计日志”入口，可按项目、工作空间、工具、数据源、天数和条数筛选查看；MCP 客户端也可调用 `query_audit_log`。
 
 ### 只读守卫（三层，失败方向全是拒）
 
@@ -265,18 +439,59 @@ where python
 
 `query` 的 `max_rows` 不超过 50000 行、`timeout` 不超过 600 秒，`export_csv` 的 `max_rows` 只能将 `MCP_EXPORT_MAX_ROWS` 往下调。这三个参数由模型自行决定传值，不设顶时传个 `max_rows=10000000` 会把上千万行整份塞进上下文、拖垮会话。超顶时**夹回硬顶并在返回值 `warning` 中说明**，不默默照做、也不静默改小。三个值均可用环境变量调整（见 [docs/configuration.md](docs/configuration.md)）。
 
-> ⚠️ `data/datasources.db` 中密码为明文，文件本身不要外传。
+### 连接健康看板
+
+DataPilot 会记录每个数据源最近一次连接测试结果：
+
+- 连接状态：正常 / 异常 / 未测试
+- 连接延迟
+- 服务器版本
+- 最后测试时间
+- 最后错误信息
+- 当前连接池占用
+
+点击「测试全部连接」可批量刷新状态。健康信息保存在 EXE 或源码根目录的 `datasource-health.json` 中，不包含密码。
+
+### 密码存储
+
+Windows 下，DataPilot 使用 DPAPI 加密保存数据源密码：
+
+- SQLite 配置库和 MySQL 配置库写入的都是 `dpapi:` 加密串
+- 只有当前 Windows 用户才能解密
+- GUI、MCP、CLI 和迁移工具读取时自动解密
+- 历史明文密码仍可读取，下次保存时自动升级为加密存储
+- 非 Windows 源码环境保持明文兼容
+
+> 加密可以降低配置库泄露风险，但配置文件本身仍不要外传；更换 Windows 用户或机器后，DPAPI 密文可能无法解密。
 
 ## 目录结构
 
 ```
 db-auto-router/
 ├── db_mcp_router.py             # MCP 启动入口（.claude.json 引用此文件）
-├── .env                         # 全部配置（模式切换 / 连接 / 各项开关与阈值）
+├── .env                         # 全部配置（模式切换 / 连接 / 各项开关与阈值），克隆后按需修改
 ├── requirements.txt             # 依赖清单
-├── start_datasource_manager.bat # 双击启动数据源管理 GUI
+├── start_datasource_manager.bat # 双击启动 DataPilot Web UI 桌面控制台
 ├── db_auto_router/              # MCP 核心包（server / tools / 连接池 / SQL 守卫 / 事务 / 导出导入…）
 ├── tools/                       # 数据源维护工具（GUI / 命令行 / 模式迁移）
+├── packaging/                   # 打包脚本与产物（与源码分离）
+│   ├── build_exe.bat            # 标准单文件版一键打包入口
+│   ├── build_exe.ps1            # 标准单文件版 PowerShell 打包脚本
+│   ├── build_cached_exe.bat     # 缓存版一键打包入口
+│   ├── build_cached_exe.ps1     # 缓存版 PowerShell 打包脚本
+│   ├── build_cached_package.py  # 目录版压缩 + C# 缓存启动器构建
+│   ├── cache_launcher.cs        # 单文件持久缓存启动器
+│   ├── native_webview_host.cs   # C# 原生 WebView2 窗口宿主
+│   ├── data-pilot.spec          # PyInstaller 配置（onefile / onedir）
+│   ├── profiles/                # 脱敏构建模式（sqlite / mysql）
+│   ├── vendor/mysql-client/     # 内置 mysqldump 与许可证
+│   ├── vendor/pg-client/        # 内置 pg_dump、依赖 DLL 与许可证
+│   ├── build/                   # PyInstaller 中间文件（每次构建重新生成）
+│   └── dist/
+│       ├── SQLite-v5.0.0-cached/
+│       │   └── DataPilot.exe    # SQLite 缓存版
+│       └── MySQL-v5.0.0-cached/
+│           └── DataPilot.exe    # MySQL 缓存版
 ├── docs/                        # configuration.md、mysql_config.sql、sqlite_template.sql
 ├── data/
 │   └── datasources.db           # SQLite 配置库（sqlite 模式的数据源存储，首次运行自动创建）
@@ -285,7 +500,7 @@ db-auto-router/
 
 ## 常见问题
 
-- **`dump_database` 报错找不到命令？** 它依赖本机 `mysqldump`——只装了 MySQL Server 的通常自带，没有请安装 MySQL Client
+- **`dump_database` 报错找不到命令？** EXE 已内置 `mysqldump` 和 `pg_dump`，通常不会出现；如果手动替换过 vendor 文件或使用源码模式，请确认对应客户端可运行且在 PATH 中
 - **查询报"驱动缺失"？** 按报错中的 pip 命令安装对应驱动即可，装完无需重启
 - **PG / GaussDB 上查别的库报"关系不存在"？** PG 单连接不能跨库，再注册一条数据源并用 `db_code` 参数指定
 - **改了配置不生效？** 外部工具改完最迟 2 秒后自动生效（`MCP_CONFIG_PROBE_TTL`）；`refresh_datasources` 可强制立即全量重读

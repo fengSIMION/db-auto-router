@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MCP 服务器入口（mcp SDK 2.x）：创建实例 + 注册 18 个工具 + stdio 启动
+"""MCP 服务器入口（mcp SDK 2.x）：创建实例 + 注册 23 个工具 + stdio 启动
 ——原 2218–2233、2900–2978 行"""
 
 __author__ = "fengkeju"
@@ -21,7 +21,9 @@ from .tools import (query, execute, list_datasources, refresh_datasources, searc
                     get_schema_info, begin_transaction, commit_transaction,
                     rollback_transaction, list_transactions, extend_transaction,
                     export_csv, import_csv, query_audit_log, dump_database,
-                    explain_query, slow_queries, db_health, cleanup_old_audit_logs)
+                     explain_query, slow_queries, db_health, cleanup_old_audit_logs,
+                     get_job_status, list_jobs, cancel_job,
+                     list_active_queries, cancel_query)
 
 # ------------------------------------------------------------------------------
 # MCPServer 实例 (官方 mcp SDK 2.x 接管协议层：stdio 传输/握手/版本协商/错误码)
@@ -55,11 +57,17 @@ def _register_tools():
         "explain_query": ToolAnnotations(title="执行计划与诊断", readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True),
         "slow_queries": ToolAnnotations(title="慢查询与在跑语句", readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True),
         "db_health": ToolAnnotations(title="索引卫生检查", readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True),
+        "get_job_status": ToolAnnotations(title="查询后台任务状态", readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+        "list_jobs": ToolAnnotations(title="列出后台任务", readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+        "cancel_job": ToolAnnotations(title="取消后台任务", readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False),
+        "list_active_queries": ToolAnnotations(title="列出活跃查询", readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True),
+        "cancel_query": ToolAnnotations(title="取消只读查询", readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True),
     }
     for fn in (query, execute, list_datasources, refresh_datasources, search_tables, get_schema_info,
                begin_transaction, commit_transaction, rollback_transaction, list_transactions,
                extend_transaction, export_csv, import_csv, dump_database, query_audit_log,
-               explain_query, slow_queries, db_health):
+                explain_query, slow_queries, db_health, get_job_status, list_jobs,
+                cancel_job, list_active_queries, cancel_query):
         mcp.add_tool(
             fn,
             name=fn.__name__,

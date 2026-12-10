@@ -77,6 +77,39 @@ def test_query_layer2_rejection_not_wrapped_in_tool_failure(wired):
     assert "execute" in str(ei.value)      # 逃生门必须在
 
 
+def test_query_audit_includes_project_metadata(monkeypatch):
+    captured = {}
+
+    async def fake_resolve(db_code):
+        return {
+            "sources": {},
+            "db_code": "alpha_db",
+            "ds": {
+                "db_code": "alpha_db",
+                "db_type": "postgres",
+                "conn_url": "host=127.0.0.1 dbname=d",
+                "db_user": "u",
+                "db_password": "p",
+                "write_confirm": 1,
+                "project_name": "Alpha CRM",
+                "workspace_dir": "D:/workspace/alpha",
+            },
+        }
+
+    monkeypatch.setattr(tools.workspace, "_resolve_datasource", fake_resolve)
+    monkeypatch.setattr(tools, "audit_log", lambda *args, **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(
+        tools,
+        "execute_read_only_query",
+        lambda sql, ds, db, **kwargs: {"data": [], "total_rows": 0, "dialect": "postgres"},
+    )
+
+    asyncio.run(tools.query("SELECT 1", ctx=None))
+
+    assert captured["project_name"] == "Alpha CRM"
+    assert captured["workspace_dir"] == "D:/workspace/alpha"
+
+
 # 2. explain_query：同样过第二层 ------------------------------------------
 
 def test_explain_query_layer2_rejection(wired, monkeypatch):

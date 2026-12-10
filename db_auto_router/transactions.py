@@ -185,6 +185,8 @@ def _end_transaction(txn_id: str, commit: bool, reason: str = "") -> Dict[str, A
         "txn_id": txn_id,
         "action": action,
         "db_code": info.get("db_code"),
+        "project_name": info.get("ds", {}).get("project_name", ""),
+        "workspace_dir": info.get("ds", {}).get("workspace_dir", ""),
         "statements_in_txn": info.get("stmt_count", 0),
     }
 
@@ -230,6 +232,8 @@ def begin_transaction_impl(ds: Dict[str, str], db_code: str, target_db: str = No
         }
     logger.info(f"开启事务 {txn_id} (数据源: {db_code}, 空闲超时 {effective_idle}s)")
     return {"txn_id": txn_id, "db_code": db_code, "status": "open",
+            "project_name": ds.get("project_name", ""),
+            "workspace_dir": ds.get("workspace_dir", ""),
             "idle_timeout_seconds": effective_idle,
             "idle_remaining_seconds": effective_idle,
             "hint": "事务内活动会自动刷新空闲计时；长时间无人操作前可调 extend_transaction 续期"
@@ -268,6 +272,8 @@ def extend_transaction_impl(txn_id: str, extend_seconds: Optional[int] = None) -
     return {
         "txn_id": txn_id,
         "db_code": info.get("db_code"),
+        "project_name": info.get("ds", {}).get("project_name", ""),
+        "workspace_dir": info.get("ds", {}).get("workspace_dir", ""),
         "idle_timeout_seconds": new_idle,
         "previous_idle_timeout_seconds": old_idle,
         "idle_remaining_seconds": new_idle,

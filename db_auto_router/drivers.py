@@ -54,6 +54,14 @@ def get_driver(db_type: str):
             return mod
         try:
             mod = importlib.import_module(mod_name)
+            if mod_name == "mysql.connector":
+                for plugin in (
+                    "mysql_native_password",
+                    "caching_sha2_password",
+                    "sha256_password",
+                    "mysql_clear_password",
+                ):
+                    importlib.import_module(f"mysql.connector.plugins.{plugin}")
         except Exception as e:
             # 除 ImportError 外，驱动自身初始化也可能抛别的异常，统一归一
             raise ImportError(
@@ -63,3 +71,9 @@ def get_driver(db_type: str):
         _cache[mod_name] = mod
         logger.info(f"懒加载驱动: {mod_name} (方言 {typ})")
         return mod
+
+
+def connect_mysql(**kwargs):
+    """Create a MySQL connection using the frozen-compatible pure Python driver."""
+    kwargs["use_pure"] = True
+    return get_driver("mysql").connect(**kwargs)

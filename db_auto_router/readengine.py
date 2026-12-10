@@ -13,13 +13,15 @@ from .directconn import _open_direct_connection_with_timeout
 from .errutil import is_transient_error, safe_close, safe_cursor
 from .logcfg import logger
 from .pool import get_connection, put_connection, pool_key_for
+from . import query_registry
 from .readonly import enable_read_only, release_read_only, readonly_field
 from .sqlguard import validate_read_only_sql, check_sql_limit, strip_trailing_comments
 from .util import extract_db_and_table_from_sql
 
 def execute_read_only_query(sql: str, ds: Dict[str, str], default_db: str,
                             max_rows: Optional[int] = None, timeout: Optional[int] = None,
-                            progress_cb=None, summarize: bool = True) -> Any:
+                            progress_cb=None, summarize: bool = True,
+                            query_id: Optional[str] = None) -> Any:
     """执行只读查询（无需确认），支持跨库语法 + 大数据量保护 + 重试机制 + 自动摘要 + 执行耗时
 
     参数：
@@ -120,6 +122,8 @@ def execute_read_only_query(sql: str, ds: Dict[str, str], default_db: str,
                     ro_key = pool_key_for(ds, target_db if is_cross_db else None)
                     ro_enforced = enable_read_only(conn, dialect, ro_key)
                 start_time = time.time()
+                if query_id:
+                    query_registry.register_query(query_id, ds, default_db, sql, conn, dialect)
                 # safe_cursor 收拢"取游标→用完关游标"的样板，退出时自动关闭
                 with safe_cursor(conn) as cursor:
                     cursor.execute(sql)
@@ -180,6 +184,8 @@ def execute_read_only_query(sql: str, ds: Dict[str, str], default_db: str,
                 else:
                     raise e
             finally:
+                if query_id:
+                    query_registry.unregister_query(query_id)
                 # 借出的池连接每轮用完即还（成功 break、提前 return、异常重试都走到这）
                 if pooled_conn is not None:
                     # 恢复必须先于归还：连接一旦回池就可能被别的调用者取走，
