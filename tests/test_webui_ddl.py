@@ -13,6 +13,33 @@ STATIC_DIR = Path(__file__).resolve().parents[1] / "db_auto_router" / "webui" / 
 DDL = "CREATE TABLE `orders` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  PRIMARY KEY (`id`)\n);"
 
 
+def test_browse_preview_returns_readable_error_on_decode_failure(tmp_path, monkeypatch):
+    from db_auto_router import configbackend
+    from db_auto_router import console as console_mod
+
+    monkeypatch.setattr(configbackend.cfg, "SQLITE_DB_PATH", str(tmp_path / "datasources.db"))
+    backend = configbackend.SqliteBackend()
+    client = TestClient(build_app(backend=backend, token="t"))
+    headers = {"X-Auth-Token": "t"}
+    client.post("/api/datasources", headers=headers, json={
+        "dir": "*", "name": "Demo", "code": "demo_db", "type": "dm",
+        "url": "127.0.0.1:5236", "user": "SYSDBA", "pwd": "x", "schema": "",
+        "default": 1, "confirm": 1,
+    })
+
+    def boom(*args, **kwargs):
+        raise UnicodeDecodeError("gbk", b"\x81", 0, 1, "illegal multibyte sequence")
+
+    monkeypatch.setattr(console_mod, "execute_browser_read_only", boom)
+    response = client.post("/api/browse/preview", headers=headers,
+                           json={"dir": "*", "code": "demo_db", "table": "t"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert body["error"]["code"] == "PREVIEW_DECODE_ERROR"
+    assert "无法解码" in body["error"]["message"]
+
+
 def test_synthesize_ddl_postgres_uses_quotes_and_comment_on():
     columns = [
         {"field": "id", "type": "bigint", "nullable": "NO", "comment": "主键"},

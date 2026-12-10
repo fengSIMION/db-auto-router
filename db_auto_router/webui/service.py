@@ -256,10 +256,13 @@ class ConsoleService:
     def browse_tables(self, payload: BrowseRequest):
         from db_auto_router.introspection import search_tables_by_keyword
 
-        ds = self._datasource(payload)
-        result = search_tables_by_keyword(
-            payload.keyword or "%", ds, payload.code, limit=1000
-        )
+        try:
+            ds = self._datasource(payload)
+            result = search_tables_by_keyword(
+                payload.keyword or "%", ds, payload.code, limit=1000
+            )
+        except Exception as exc:
+            return fail("BROWSE_FAILED", f"表列表加载失败：{type(exc).__name__}: {exc}")
         return ok(result.get("data", []), total_rows=result.get("total_count", 0))
 
     def browse_schema(self, payload: BrowseRequest):
@@ -267,40 +270,65 @@ class ConsoleService:
 
         if not payload.table:
             return fail("TABLE_REQUIRED", "请选择表")
-        ds = self._datasource(payload)
-        return ok(get_table_schema(payload.table, ds, payload.code))
+        try:
+            ds = self._datasource(payload)
+            return ok(get_table_schema(payload.table, ds, payload.code))
+        except Exception as exc:
+            return fail("BROWSE_FAILED", f"表结构加载失败：{type(exc).__name__}: {exc}")
 
     def browse_ddl(self, payload: BrowseRequest):
         from db_auto_router.introspection import get_table_ddl
 
         if not payload.table:
             return fail("TABLE_REQUIRED", "请选择表")
-        ds = self._datasource(payload)
-        return ok(get_table_ddl(payload.table, ds, payload.code))
+        try:
+            ds = self._datasource(payload)
+            return ok(get_table_ddl(payload.table, ds, payload.code))
+        except Exception as exc:
+            return fail("BROWSE_FAILED", f"建表语句加载失败：{type(exc).__name__}: {exc}")
 
     def browse_indexes(self, payload: BrowseRequest):
         from db_auto_router.introspection import get_table_indexes
 
         if not payload.table:
             return fail("TABLE_REQUIRED", "请选择表")
-        ds = self._datasource(payload)
-        return ok(get_table_indexes(payload.table, ds, payload.code))
+        try:
+            ds = self._datasource(payload)
+            return ok(get_table_indexes(payload.table, ds, payload.code))
+        except Exception as exc:
+            return fail("BROWSE_FAILED", f"索引加载失败：{type(exc).__name__}: {exc}")
 
     def browse_preview(self, payload: BrowseRequest):
         if not payload.table:
             return fail("TABLE_REQUIRED", "请选择表")
-        ds = self._datasource(payload)
-        sql = console.table_preview_sql(payload.table, ds.get("db_type", ""))
-        result = console.execute_browser_read_only(
-            sql, ds, payload.code, max_rows=100, summarize=False
-        )
+        try:
+            ds = self._datasource(payload)
+            sql = console.table_preview_sql(payload.table, ds.get("db_type", ""))
+            result = console.execute_browser_read_only(
+                sql, ds, payload.code, max_rows=100, summarize=False
+            )
+        except UnicodeDecodeError as exc:
+            return fail(
+                "PREVIEW_DECODE_ERROR",
+                f"表 {payload.table} 含有当前客户端字符集无法解码的数据（{exc}）。"
+                "常见原因：该表某些列存入了与数据库字符集不一致的文本（如 UTF-8）。"
+                "可在“SQL 查询”中排除该列查看其他数据，或用 export_csv 导出处理。",
+            )
+        except Exception as exc:
+            return fail("BROWSE_FAILED", f"数据预览失败：{type(exc).__name__}: {exc}")
         return ok(result)
 
     def browse_query(self, payload: QueryRequest):
-        ds = self._datasource(payload)
         try:
+            ds = self._datasource(payload)
             result = console.execute_browser_read_only(
                 payload.sql, ds, payload.code, max_rows=1000, summarize=False
+            )
+        except UnicodeDecodeError as exc:
+            return fail(
+                "QUERY_DECODE_ERROR",
+                f"查询结果含有当前客户端字符集无法解码的数据（{exc}）。"
+                "请尝试排除相关列，或用 export_csv 导出处理。",
             )
         except Exception as exc:
             return fail("QUERY_FAILED", f"{type(exc).__name__}: {exc}")
