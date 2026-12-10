@@ -103,3 +103,14 @@ def test_dump_cli_missing_hint_matches_platform(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     assert "mysqldump.exe 在 PATH" in dump._cli_missing_hint("mysqldump")
     assert "pg_dump.exe 在 PATH" in dump._cli_missing_hint("pg_dump")
+
+
+def test_mac_build_assets_exclude_windows_only_parts():
+    root = Path(__file__).resolve().parents[1]
+
+    spec = (root / "packaging" / "data-pilot-mac.spec").read_text(encoding="utf-8")
+    assert "cache_launcher" not in spec
+    assert "vendor" not in spec
+    assert "dmPython" not in spec
+    assert 'bundle_identifier="com.datapilot.console"' in spec
+    assert "webview.platforms.cocoa" in spec
