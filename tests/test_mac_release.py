@@ -80,3 +80,26 @@ def test_get_driver_dm_on_macos_explains_unsupported_platform(monkeypatch):
     message = str(excinfo.value)
     assert "macOS 暂不支持达梦" in message
     assert "pip install" not in message
+
+
+def test_mcp_configuration_error_names_the_app_per_platform(monkeypatch, tmp_path):
+    from db_auto_router.webui import first_run
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(first_run, "get_build_mode", lambda: "mysql")
+    monkeypatch.setattr(first_run, "_env_path", lambda: tmp_path / "missing.env")
+
+    assert "DataPilot.app" in first_run.mcp_configuration_error()
+
+
+def test_dump_cli_missing_hint_matches_platform(monkeypatch):
+    from db_auto_router import dump
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert "brew install mysql-client" in dump._cli_missing_hint("mysqldump")
+    assert "brew install libpq" in dump._cli_missing_hint("pg_dump")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert "mysqldump.exe 在 PATH" in dump._cli_missing_hint("mysqldump")
+    assert "pg_dump.exe 在 PATH" in dump._cli_missing_hint("pg_dump")
