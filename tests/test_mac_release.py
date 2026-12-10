@@ -114,3 +114,13 @@ def test_mac_build_assets_exclude_windows_only_parts():
     assert "dmPython" not in spec
     assert 'bundle_identifier="com.datapilot.console"' in spec
     assert "webview.platforms.cocoa" in spec
+
+
+def test_mac_build_script_covers_build_sign_smoke_and_zip():
+    root = Path(__file__).resolve().parents[1]
+
+    script = (root / "packaging" / "build_mac_app.sh").read_text(encoding="utf-8")
+    assert "data-pilot-mac.spec" in script
+    assert "codesign" in script
+    assert "initialize" in script
+    assert "ditto" in script
