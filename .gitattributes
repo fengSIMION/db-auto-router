@@ -1,0 +1,2 @@
+# 构建脚本在 Windows 上编写，必须以 LF 检出到 macOS，否则 bash 无法执行
+packaging/*.sh text eol=lf

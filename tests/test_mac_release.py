@@ -124,3 +124,15 @@ def test_mac_build_script_covers_build_sign_smoke_and_zip():
     assert "codesign" in script
     assert "initialize" in script
     assert "ditto" in script
+
+
+def test_mac_workflow_runs_build_script_and_uploads_artifact():
+    root = Path(__file__).resolve().parents[1]
+
+    workflow = (root / ".github" / "workflows" / "build-mac.yml").read_text(encoding="utf-8")
+    assert "packaging/build_mac_app.sh" in workflow
+    assert "actions/upload-artifact" in workflow
+    assert "workflow_dispatch" in workflow
+
+    attributes = (root / ".gitattributes").read_text(encoding="utf-8")
+    assert "packaging/*.sh text eol=lf" in attributes
