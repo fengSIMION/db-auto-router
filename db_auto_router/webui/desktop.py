@@ -651,7 +651,7 @@ def run_desktop(backend=None, claim_instance=True, startup_splash=None):
 
             active_backend = backend or get_backend()[0]
             if splash:
-                splash.set_status("正在启动本地服务…")
+                splash.set_status("正在启动...")
             app = build_app(backend=active_backend, token=token)
             server = uvicorn.Server(
                 uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
