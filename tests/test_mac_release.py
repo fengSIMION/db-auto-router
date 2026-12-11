@@ -114,6 +114,9 @@ def test_mac_build_assets_exclude_windows_only_parts():
     assert "dmPython" not in spec
     assert 'bundle_identifier="com.datapilot.console"' in spec
     assert "webview.platforms.cocoa" in spec
+    # 应用版本号必须读取项目版本，不能在 spec 里写死
+    assert "MCP_SERVER_INFO" in spec
+    assert "5.1.0" not in spec
 
 
 def test_mac_build_script_covers_build_sign_smoke_and_zip():

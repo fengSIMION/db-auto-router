@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """PyInstaller spec for the macOS DataPilot.app bundle (onedir, no cache launcher)."""
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +10,12 @@ if sys.platform != "darwin":
     raise SystemExit("data-pilot-mac.spec 只能在 macOS 上执行")
 
 ROOT = Path(SPECPATH).parent
+
+# 应用版本号与 db_auto_router/config.py 的 MCP_SERVER_INFO 同源，避免包内版本与发布版本不一致
+_version_source = (ROOT / "db_auto_router" / "config.py").read_text(encoding="utf-8")
+APP_VERSION = re.search(
+    r'MCP_SERVER_INFO\s*=\s*\{[^}]*"version"\s*:\s*"([^"]+)"', _version_source, re.S
+).group(1)
 
 datas = [
     (str(ROOT / "db_auto_router" / "webui" / "static"), "db_auto_router/webui/static"),
@@ -102,8 +109,8 @@ app = BUNDLE(
     bundle_identifier="com.datapilot.console",
     info_plist={
         "CFBundleDisplayName": "DataPilot",
-        "CFBundleShortVersionString": "5.1.0",
-        "CFBundleVersion": "5.1.0",
+        "CFBundleShortVersionString": APP_VERSION,
+        "CFBundleVersion": APP_VERSION,
         "NSHighResolutionCapable": True,
     },
 )

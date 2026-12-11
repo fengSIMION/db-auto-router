@@ -81,7 +81,7 @@ _COLUMN_MISSING_NOTES = {
                       "补列语句见 docs/mysql_config.sql v4.6 迁移段"),
     "created_at": ("[mysql] 配置库 mcp_datasource_config 缺 created_at 列：控制台排序退回"
                    "旧口径（按目录+名称），其余功能不受影响。"
-                   "补列语句见 docs/mysql_config.sql v5.1 迁移段"),
+                   "补列语句见 docs/mysql_config.sql v5.0 迁移段"),
 
 }
 
